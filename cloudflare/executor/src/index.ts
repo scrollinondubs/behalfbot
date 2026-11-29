@@ -97,8 +97,17 @@ export class FounderOSContainer extends Container<Env> {
   // An Autopilot session outlasts sleepAfter with no request to renew it.
   // Returning without stopping leaves the container up for another window
   // (the library renews the timer after this hook).
+  //
+  // Read against @cloudflare/containers 0.3.7 alarm(): the hook runs only
+  // when the container is running, and alarm() has already set the next
+  // alarm before calling it, so skipping the stop leaves the loop going and
+  // this is asked again one sleepAfter later. The running guard is here too
+  // because containerFetch would start a stopped container.
   override async onActivityExpired(): Promise<void> {
-    if (await sessionInFlight(() => this.containerFetch(new Request('http://container/status')), Date.now())) return
+    if (this.ctx.container?.running) {
+      const busy = await sessionInFlight(() => this.containerFetch(new Request('http://container/status')), Date.now())
+      if (busy) return
+    }
     await super.onActivityExpired()
   }
 }

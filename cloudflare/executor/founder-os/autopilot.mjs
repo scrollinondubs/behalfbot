@@ -17,6 +17,10 @@
 // relay, this file takes it from the relay once and posts it straight to VCL
 // POST /tracking-setup/secret. The model sees { saved, item }.
 //
+// The item name on a save is the model's own claim, so nothing here trusts
+// it: a saved value can be typed back into a page only once VCL has proved
+// the two keys work as a pair, and then only into Google Tag Manager.
+//
 // Tool semantics mirror new-jaxity scripts/autopilot-mcp.mjs.
 
 import { spawn } from 'node:child_process'
@@ -53,8 +57,11 @@ export function isAutopilotSkill(name) {
 
 // The Amplitude API key is public by design (it ships in the page's own
 // tracking snippet), and the GTM tag needs it typed in. The secret key is
-// never typed anywhere.
+// never typed anywhere. Typing waits for VCL to answer a secret post with
+// { connected: true }: Amplitude accepted the two values as api key and
+// secret key, so the one filed as the API key really is it.
 export const TYPEABLE_ITEMS = Object.freeze(['amplitude_api_key'])
+export const TYPE_SAVED_HOSTS = Object.freeze(['tagmanager.google.com'])
 
 export const PAIR_WAIT_MS = 15 * 60 * 1000
 export const PAIR_POLL_MS = 3000
@@ -172,16 +179,25 @@ export class Scrubber {
     }
   }
 
-  scrub(text) {
+  // Saved values only. For what goes to VCL and the logs, where a session id
+  // or a post slug may be 32 hex characters and must arrive intact.
+  values(text) {
     let out = String(text)
     const known = [...this.#values.keys()].sort((a, b) => b.length - a.length)
     for (const v of known) out = out.split(v).join(`[saved ${this.#values.get(v)}]`)
+    return out
+  }
+
+  // Saved values and anything key-shaped. For what the model reads and for
+  // command labels, which name page elements.
+  scrub(text) {
+    let out = this.values(text)
     for (const re of KEY_SHAPES) out = out.replace(re, KEY_HIDDEN)
     return out
   }
 
-  deep(value) {
-    return deepMap(value, s => this.scrub(s))
+  deepValues(value) {
+    return deepMap(value, s => this.values(s))
   }
 }
 
@@ -322,10 +338,13 @@ function eventNames(v, field) {
 // token-scoped client, `status` posts to /tracking-setup/status and never
 // throws. Each tool returns text; createTools wraps every one so the text is
 // scrubbed and an error comes back as text, not as a stack.
-export function createTools({ relay, sessionId, ledger, spec, scrubber, status, log = () => {}, sleep = defaultSleep, now = Date.now, pacing = 'human' }) {
+export function createTools({ relay, sessionId, customer, ledger, spec, scrubber, status, log = () => {}, sleep = defaultSleep, now = Date.now, pacing = 'human' }) {
   if (!SESSION_RE.test(sessionId)) throw new Error('bad relay session id')
   const seen = new Map()
-  const typeable = new Map()
+  // Values held for typing, by the item name the model gave them. Usable
+  // only once `verified` is set.
+  const held = new Map()
+  let verified = false
   const reported = { result: false, reach_email: false }
   let challengeOp = true
 
@@ -431,16 +450,42 @@ export function createTools({ relay, sessionId, ledger, spec, scrubber, status, 
       return fail('that field did not hold a key')
     }
     scrubber.add(item, value)
+    let answer
     try {
-      await ledger.trackingSecret({ item, value })
+      answer = await ledger.trackingSecret({ item, value })
     } catch (err) {
       log(JSON.stringify({ event: 'founder_os_autopilot_secret_failed', item, code: err?.code || 'error' }))
       await send({ op: 'note', label: `Saving ${item} to FounderOS failed` }).catch(() => {})
       return fail('FounderOS did not accept it')
     }
-    if (TYPEABLE_ITEMS.includes(item)) typeable.set(item, value)
+    if (TYPEABLE_ITEMS.includes(item)) held.set(item, value)
+    // A later save can replace a key, so the proof is the latest answer's.
+    verified = answer?.connected === true
     await send({ op: 'note', label: `Saved to FounderOS as ${item}` }).catch(() => {})
     return JSON.stringify({ saved: true, item })
+  }
+
+  // Where the tab is now, as the extension last reported it to the relay.
+  async function tabHost() {
+    const view = await relay.sessions(customer)
+    const s = view.status === 200 && Array.isArray(view.body.sessions) ? view.body.sessions.find(x => x?.session_id === sessionId) : null
+    try {
+      const u = new URL(s?.tab_url)
+      return u.protocol === 'https:' ? u.hostname.toLowerCase() : null
+    } catch {
+      return null
+    }
+  }
+
+  async function savedValue(item, { submit }) {
+    if (!TYPEABLE_ITEMS.includes(item)) throw new Error(`saved_item must be one of ${TYPEABLE_ITEMS.join(', ')}`)
+    const paste = 'Ask the founder to paste it instead, with human_step.'
+    if (!held.has(item)) throw new Error(`${item} has not been saved in this session yet; call save_secret first`)
+    if (!verified) throw new Error(`FounderOS has not confirmed the two saved keys as a working pair, so ${item} cannot be typed. Save both keys first. ${paste}`)
+    if (submit) throw new Error('a saved value is typed without submit; click the page\'s own save button after')
+    const where = await tabHost()
+    if (!TYPE_SAVED_HOSTS.includes(where)) throw new Error(`a saved value can only be typed on ${TYPE_SAVED_HOSTS.join(', ')}, and the tab is not there. ${paste}`)
+    return held.get(item)
   }
 
   const tools = [
@@ -465,7 +510,7 @@ export function createTools({ relay, sessionId, ledger, spec, scrubber, status, 
     },
     {
       name: 'type',
-      description: `Focus the element with this ref and type into it. Pass text, or saved_item (${TYPEABLE_ITEMS.join(', ')}) to type a value save_secret stored in this session without ever seeing it. clear empties the field first and fails without typing if it could not; submit presses Enter after. Never type a password or a code the person should type themselves.`,
+      description: `Focus the element with this ref and type into it. Pass text, or saved_item (${TYPEABLE_ITEMS.join(', ')}) to type a value save_secret stored in this session without ever seeing it: that works only on ${TYPE_SAVED_HOSTS.join(', ')}, after both keys are saved and FounderOS has confirmed them, and without submit. clear empties the field first and fails without typing if it could not; submit presses Enter after. Never type a password or a code the person should type themselves.`,
       inputSchema: {
         type: 'object',
         properties: { ...REF, text: { type: 'string' }, saved_item: { type: 'string', enum: [...TYPEABLE_ITEMS] }, clear: { type: 'boolean' }, submit: { type: 'boolean' } },
@@ -474,12 +519,7 @@ export function createTools({ relay, sessionId, ledger, spec, scrubber, status, 
       run: async ({ ref: rawRef, text, saved_item, clear, submit }) => {
         const ref = toRef(rawRef)
         if ((text === undefined) === (saved_item === undefined)) throw new Error('pass text or saved_item, one of them')
-        let value = text
-        if (saved_item !== undefined) {
-          if (!TYPEABLE_ITEMS.includes(saved_item)) throw new Error(`saved_item must be one of ${TYPEABLE_ITEMS.join(', ')}`)
-          if (!typeable.has(saved_item)) throw new Error(`${saved_item} has not been saved in this session yet; call save_secret first`)
-          value = typeable.get(saved_item)
-        }
+        const value = saved_item !== undefined ? await savedValue(saved_item, { submit }) : text
         if (typeof value !== 'string') throw new Error('text must be a string')
         const what = saved_item ? `the saved ${saved_item}` : `${value.length} characters`
         // The typed text stays out of the label: the label goes to the journal.
@@ -601,7 +641,7 @@ export function createTools({ relay, sessionId, ledger, spec, scrubber, status, 
               if (notes) body.notes = notes
             }
             if (Object.keys(body).length === 0) throw new Error('nothing to record')
-            await ledger.trackingResult(scrubber.deep(body))
+            await ledger.trackingResult(scrubber.deepValues(body))
             reported.result = true
             return 'recorded'
           },
@@ -628,7 +668,7 @@ export function createTools({ relay, sessionId, ledger, spec, scrubber, status, 
           if (!Number.isInteger(r.opens) || r.opens < 0 || r.opens > 1e9) throw new Error('opens must be a whole number, 0 or more')
           return { campaign: r.campaign.trim(), opens: r.opens }
         })
-        await ledger.funnelReachEmail(scrubber.deep({ rows: clean }))
+        await ledger.funnelReachEmail(scrubber.deepValues({ rows: clean }))
         reported.reach_email = true
         return `recorded ${clean.length} posts`
       },
@@ -733,7 +773,7 @@ export function buildAutopilotPrompts(session, allow) {
     ...(spec.secrets.length
       ? [
           `- API keys go to FounderOS with save_secret (items: ${spec.secrets.join(', ')}). You never see a key and must not try to read one from the page.`,
-          `- To put the Amplitude API key into Google Tag Manager, call type with saved_item "${TYPEABLE_ITEMS[0]}". The secret key is never typed anywhere.`,
+          `- To put the Amplitude API key into Google Tag Manager, save both keys first, then call type with saved_item "${TYPEABLE_ITEMS[0]}" on the Tag Manager page. If that is refused, ask the founder to paste the API key there with human_step. The secret key is never typed anywhere.`,
         ]
       : ['- This session reads only. Do not press publish, send, delete, save or any toggle.']),
     '- Change only what the skill names. If a step would delete, publish or pay for something the skill does not name, stop and ask with human_step.',
@@ -911,7 +951,7 @@ export async function executeAutopilotSession(session, deps) {
   const spec = AUTOPILOT_SKILLS[skill.name]
   const scrubber = new Scrubber()
   const rawLog = deps.log ?? console.log
-  const log = line => rawLog(scrubber.scrub(line))
+  const log = line => rawLog(scrubber.values(line))
   const customer = `fos-${req.projectId}`
   const extraHosts = [...new Set([req.siteHost, req.blogHost].filter(Boolean))]
 
@@ -919,7 +959,7 @@ export async function executeAutopilotSession(session, deps) {
   // founder may be mid sign-in, and the final result still reports.
   const status = async body => {
     try {
-      await client.trackingStatus(scrubber.deep(body))
+      await client.trackingStatus(scrubber.deepValues(body))
     } catch (err) {
       log(JSON.stringify({ event: 'founder_os_autopilot_status_failed', session_id: sessionId, status: body.status, code: err?.code || 'error' }))
     }
@@ -940,7 +980,7 @@ export async function executeAutopilotSession(session, deps) {
     await status({ status: 'running', message: 'Browser connected' })
 
     const tools = createTools({
-      relay, sessionId: link.sessionId, ledger: client, spec, scrubber, status, log,
+      relay, sessionId: link.sessionId, customer, ledger: client, spec, scrubber, status, log,
       sleep: deps.sleep, now: deps.now, pacing: deps.pacing ?? 'human',
     })
     bridge = await startBridge(tools)
@@ -990,7 +1030,10 @@ export async function executeAutopilotSession(session, deps) {
       : { status: 'failed', message: outcome.error },
   )
   try {
-    await client.postSessionResult(scrubber.deep(outcome))
+    // reply was scrubbed when it was read and error is one of this file's
+    // codes. The ids go as they are: a session id may be key-shaped.
+    const { cleanup_error: _cleanup, ...report } = outcome
+    await client.postSessionResult(report)
   } catch (err) {
     outcome.report_error = err.code || 'report_failed'
   }

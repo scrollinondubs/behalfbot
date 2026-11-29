@@ -29,13 +29,15 @@ import {
   prepareAutopilotSession, startBridge, validateAutopilotRequest,
 } from '../autopilot.mjs'
 import { prepareSession } from '../session.mjs'
-import { RELAY_SECRET_HEADER, RELAY_URL_HEADER, createFounderOsServer } from '../server.mjs'
+import { RELAY_URL_HEADER, createFounderOsServer } from '../server.mjs'
 
 const API_KEY = 'sk-ant-test-dedicated-key'
 const RELAY_URL = 'https://relay.test'
 const DRIVER = RELAY_ENV.AUTOPILOT_DRIVER_SECRET
 const PROJECT = '7c1f0a52-venture'
 const CUSTOMER = `fos-${PROJECT}`
+// What the Worker adds to the internal /session request.
+const RELAY_HEADERS = { authorization: `Bearer ${DRIVER}`, [RELAY_URL_HEADER]: RELAY_URL }
 
 // Built at run time so no key-shaped string sits in the repo.
 const hex = n => randomBytes(n).toString('hex')
@@ -53,6 +55,8 @@ beforeEach(async () => {
   logs = []
   amplitudeApiKey = hex(16)
   amplitudeSecretKey = hex(16)
+  // What Amplitude would accept, for the mock's connect proof.
+  vcl.tracking.amplitude = { apiKey: amplitudeApiKey, secretKey: amplitudeSecretKey }
 })
 
 afterEach(async () => {
@@ -135,8 +139,16 @@ async function founderPairs({ answer = browserAnswer, after = 0 } = {}) {
   assert.equal(res.status, 200)
   const paired = await res.json()
   const conn = await world.autopilot.connect(new Request(`${RELAY_URL}/autopilot/ws?token=${paired.token}`, { headers: { upgrade: 'websocket' } }))
-  conn.ws.answer = answer
-  return { code, paired, ws: conn.ws }
+  const ws = conn.ws
+  // The extension tells the relay which page the tab is on: at hello, and
+  // again after each navigation.
+  const tab = url => world.autopilot.core.onMessage(ws, JSON.stringify({ type: 'tab', tab_url: url }))
+  await world.autopilot.core.onMessage(ws, JSON.stringify({ type: 'hello', tab_url: paired.start_url }))
+  ws.answer = cmd => {
+    if (cmd.op === 'cdp' && cmd.method === 'Page.navigate') tab(cmd.params.url)
+    return answer(cmd)
+  }
+  return { code, paired, ws, tab }
 }
 
 // Stands in for the claude binary. It records what claude would have been
@@ -366,17 +378,15 @@ test('page text is data: the prompt marks it untrusted and the skill arrives fro
 
 // --- what a tool refuses --------------------------------------------------------
 
-test('save_secret takes only the two Amplitude items, and only the API key can be typed back', async () => {
+test('tools refuse what the skill has no use for, before anything reaches the browser or VCL', async () => {
   const { outcome, founder, rec } = await run(body(), async call => {
     await call('snapshot')
-    await call('type', { ref: 13, saved_item: 'amplitude_api_key' })
     await call('save_secret', { ref: 12, item: 'stripe_secret_key' })
     await call('save_secret', { ref: 12, item: 'Places key' })
     await call('save_secret', { ref: 99, item: 'amplitude_api_key' })
-    await call('save_secret', { ref: 12, item: 'amplitude_secret_key' })
-    await call('type', { ref: 13, saved_item: 'amplitude_secret_key' })
     await call('type', { ref: 13, text: 'x', saved_item: 'amplitude_api_key' })
     await call('type', { ref: 13 })
+    await call('type', { ref: 13, saved_item: 'amplitude_secret_key' })
     await call('navigate', { url: 'http://tagmanager.google.com/' })
     await call('navigate', { url: 'javascript:alert(1)' })
     await call('report_result', { gtm_container_id: 'not-a-container' })
@@ -391,31 +401,102 @@ test('save_secret takes only the two Amplitude items, and only the API key can b
   })
   assert.equal(outcome.status, 'completed')
   const r = rec.results
-  assert.match(r[1].text, /has not been saved in this session yet/)
-  assert.match(r[2].text, /item must be one of amplitude_api_key, amplitude_secret_key/)
-  assert.match(r[3].text, /item must be one of/)
-  assert.deepEqual(JSON.parse(r[4].text), { saved: false, item: 'amplitude_api_key', error: 'the browser could not read a value from that field' })
-  assert.deepEqual(JSON.parse(r[5].text), { saved: true, item: 'amplitude_secret_key' })
+  assert.match(r[1].text, /item must be one of amplitude_api_key, amplitude_secret_key/)
+  assert.match(r[2].text, /item must be one of/)
+  assert.deepEqual(JSON.parse(r[3].text), { saved: false, item: 'amplitude_api_key', error: 'the browser could not read a value from that field' })
+  assert.match(r[4].text, /pass text or saved_item/)
+  assert.match(r[5].text, /pass text or saved_item/)
   assert.match(r[6].text, /saved_item must be one of amplitude_api_key/)
-  assert.match(r[7].text, /pass text or saved_item/)
-  assert.match(r[8].text, /pass text or saved_item/)
-  assert.match(r[9].text, /url must be https/)
-  assert.match(r[10].text, /url must be https/)
-  assert.match(r[11].text, /GTM-XXXXXXX/)
-  assert.match(r[12].text, /us or eu/)
-  assert.match(r[13].text, /nothing to record/)
-  assert.match(r[14].text, /opens must be a whole number/)
-  assert.match(r[15].text, /1 to 200 posts/)
-  assert.match(r[16].text, /at most 300/)
-  assert.match(r[17].text, /unknown tool screenshot/)
-  for (const i of [1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]) assert.equal(r[i].isError, true, `call ${i}`)
+  assert.match(r[7].text, /url must be https/)
+  assert.match(r[8].text, /url must be https/)
+  assert.match(r[9].text, /GTM-XXXXXXX/)
+  assert.match(r[10].text, /us or eu/)
+  assert.match(r[11].text, /nothing to record/)
+  assert.match(r[12].text, /opens must be a whole number/)
+  assert.match(r[13].text, /1 to 200 posts/)
+  assert.match(r[14].text, /at most 300/)
+  assert.match(r[15].text, /unknown tool screenshot/)
+  for (const i of [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]) assert.equal(r[i].isError, true, `call ${i}`)
 
-  // The refused ones never reached the browser or VCL.
-  assert.deepEqual(founder.ws.commands().filter(c => c.op === 'type'), [])
-  assert.equal(founder.ws.commands().filter(c => c.op === 'save_secret').length, 2)
-  assert.deepEqual(vcl.tracking.secrets.map(s => s.item), ['amplitude_secret_key'])
+  const sent = founder.ws.commands().map(c => (c.op === 'cdp' ? c.method : c.op))
+  assert.deepEqual(sent, ['Accessibility.getFullAXTree', 'save_secret'])
+  assert.deepEqual(vcl.tracking.secrets, [])
   assert.deepEqual(vcl.tracking.results, [{ founder_id: A, notes: 'partial' }])
   assert.deepEqual(vcl.tracking.reachEmail, [])
+})
+
+// The item name on a save is the model's claim. A model talked into filing
+// the secret key as the API key must not be able to type it into a page.
+test('a secret key saved under the API key\'s name cannot be typed anywhere: typing waits for VCL\'s pair proof', async () => {
+  const { founder, rec } = await run(body(), async call => {
+    await call('snapshot')
+    await call('save_secret', { ref: 12, item: 'amplitude_api_key' })
+    await call('navigate', { url: 'https://tagmanager.google.com/' })
+    await call('type', { ref: 13, saved_item: 'amplitude_api_key' })
+    await call('save_secret', { ref: 11, item: 'amplitude_secret_key' })
+    await call('type', { ref: 13, saved_item: 'amplitude_api_key' })
+    await call('navigate', { url: 'https://acme-rockets.com/contact' })
+    await call('type', { ref: 13, saved_item: 'amplitude_api_key', submit: true })
+    await call('snapshot')
+    return 'stuck'
+  })
+  const r = rec.results
+  assert.deepEqual(JSON.parse(r[1].text), { saved: true, item: 'amplitude_api_key' })
+  assert.match(r[3].text, /has not confirmed the two saved keys as a working pair/)
+  assert.deepEqual(JSON.parse(r[4].text), { saved: true, item: 'amplitude_secret_key' })
+  // Both are saved now, but swapped: Amplitude refused them, so VCL never
+  // said connected.
+  assert.match(r[5].text, /has not confirmed the two saved keys as a working pair/)
+  assert.match(r[5].text, /human_step/)
+  assert.match(r[7].text, /has not confirmed/)
+  for (const i of [3, 5, 7]) assert.equal(r[i].isError, true)
+  assert.deepEqual(founder.ws.commands().filter(c => c.op === 'type'), [])
+  for (const c of founder.ws.commands()) assert.ok(!JSON.stringify(c).includes(amplitudeSecretKey), `${c.op} carried the secret key to the browser`)
+  for (const x of r) assert.ok(!x.text.includes(amplitudeSecretKey) && !x.text.includes(amplitudeApiKey))
+})
+
+test('a proven API key is typed only into Google Tag Manager, never with submit, and re-saving a key resets the proof', async () => {
+  const { founder, rec } = await run(body(), async call => {
+    await call('save_secret', { ref: 11, item: 'amplitude_api_key' })
+    await call('navigate', { url: 'https://tagmanager.google.com/' })
+    // One key is not a pair.
+    await call('type', { ref: 13, saved_item: 'amplitude_api_key' })
+    await call('save_secret', { ref: 12, item: 'amplitude_secret_key' })
+    for (const url of ['https://app.amplitude.com/settings', 'https://acme-rockets.com/contact', 'https://blog.acme-rockets.com/', 'https://substack.com/home', 'https://accounts.google.com/']) {
+      await call('navigate', { url })
+      await call('type', { ref: 13, saved_item: 'amplitude_api_key' })
+    }
+    await call('navigate', { url: 'https://tagmanager.google.com/#/container' })
+    await call('type', { ref: 13, saved_item: 'amplitude_api_key', submit: true })
+    await call('type', { ref: 13, saved_item: 'amplitude_api_key', clear: true })
+    // The secret key filed over the API key: the proof no longer holds.
+    await call('save_secret', { ref: 12, item: 'amplitude_api_key' })
+    await call('type', { ref: 13, saved_item: 'amplitude_api_key' })
+    return 'done'
+  })
+  const r = rec.results
+  assert.match(r[2].text, /has not confirmed/)
+  for (const i of [5, 7, 9, 11, 13]) {
+    assert.match(r[i].text, /can only be typed on tagmanager\.google\.com/, `call ${i}`)
+    assert.equal(r[i].isError, true)
+  }
+  assert.match(r[15].text, /typed without submit/)
+  assert.equal(r[16].text, 'typed the saved amplitude_api_key into element 13')
+  assert.match(r[18].text, /has not confirmed/)
+  const typed = founder.ws.commands().filter(c => c.op === 'type')
+  assert.equal(typed.length, 1)
+  assert.equal(typed[0].text, amplitudeApiKey)
+  assert.equal(typed[0].submit, undefined)
+})
+
+test('a session id that looks like a key still reaches VCL intact', async () => {
+  const sessionId = hex(16)
+  const token = vcl.mintToken(A, { skill: 'setup-tracking', ttlMs: 90 * 60 * 1000, sessionId })
+  const { outcome } = await run(body({ session_token: token }), fullSetup)
+  assert.equal(outcome.status, 'completed')
+  assert.equal(vcl.sessionResults.length, 1)
+  assert.equal(vcl.sessionResults[0].session_id, sessionId)
+  assert.ok(logs.some(l => l.includes(sessionId)))
 })
 
 test('read-substack-stats: read-only tools, the Substack runbook, done once the opens are recorded', async () => {
@@ -683,7 +764,12 @@ test('scrubber: the value, its URL-encoded and base64 forms, wherever they sit',
   const b64 = Buffer.from(key).toString('base64')
   const text = `a ${key} b ${encodeURIComponent(key)} c ${b64} d ${b64.replace(/=+$/, '')}`
   assert.equal(s.scrub(text), 'a [saved amplitude_secret_key] b [saved amplitude_secret_key] c [saved amplitude_secret_key] d [saved amplitude_secret_key]')
-  assert.deepEqual(s.deep({ a: [key, 1, { b: `x${key}` }], c: null }), { a: ['[saved amplitude_secret_key]', 1, { b: 'x[saved amplitude_secret_key]' }], c: null })
+  assert.deepEqual(s.deepValues({ a: [key, 1, { b: `x${key}` }], c: null }), { a: ['[saved amplitude_secret_key]', 1, { b: 'x[saved amplitude_secret_key]' }], c: null })
+  // Anything key-shaped is hidden from the model, saved or not; what goes to
+  // VCL keeps its ids.
+  const unsaved = hex(16)
+  assert.equal(s.scrub(`API Key ${unsaved}`), 'API Key [key hidden]')
+  assert.equal(s.values(`session ${unsaved}`), `session ${unsaved}`)
 })
 
 test('the relay client refuses a plain-http relay and a missing bearer', () => {
@@ -706,11 +792,11 @@ test('shim: the Worker\'s headers start an Autopilot session; /status and the lo
     assert.equal(without.body.error, 'autopilot_not_configured')
 
     const reqBody = body()
-    const started = await post(reqBody, { [RELAY_SECRET_HEADER]: DRIVER, [RELAY_URL_HEADER]: RELAY_URL })
+    const started = await post(reqBody, RELAY_HEADERS)
     assert.equal(started.status, 202, JSON.stringify(started.body))
     const mid = await (await fetch(`${base}/status`)).text()
     assert.match(mid, /"skill":"setup-tracking"/)
-    const second = await post(body(), { [RELAY_SECRET_HEADER]: DRIVER, [RELAY_URL_HEADER]: RELAY_URL })
+    const second = await post(body(), RELAY_HEADERS)
     assert.equal(second.status, 409)
 
     const founder = await founderPairs()
@@ -726,7 +812,7 @@ test('shim: the Worker\'s headers start an Autopilot session; /status and the lo
     // The headers do nothing for a coach session.
     const coach = await post(
       { founder_id: A, stage: 1, skill: 'founder-os-nope', message: 'hi', session_token: vcl.mintToken(A, { skill: 'founder-os-nope' }) },
-      { [RELAY_SECRET_HEADER]: DRIVER, [RELAY_URL_HEADER]: RELAY_URL },
+      RELAY_HEADERS,
     )
     assert.equal(coach.status, 404)
   } finally {
@@ -747,7 +833,7 @@ test('shim: stop() during a session (the SIGTERM path) releases the browser and 
   await new Promise(r => server.listen(0, '127.0.0.1', r))
   try {
     const res = await fetch(`http://127.0.0.1:${server.address().port}/session`, {
-      method: 'POST', headers: { [RELAY_SECRET_HEADER]: DRIVER, [RELAY_URL_HEADER]: RELAY_URL }, body: JSON.stringify(body()),
+      method: 'POST', headers: RELAY_HEADERS, body: JSON.stringify(body()),
     })
     assert.equal(res.status, 202)
     const founder = await founderPairs()
@@ -769,7 +855,7 @@ test('shim: stop() while still waiting for the founder to pair ends the wait at 
   await new Promise(r => server.listen(0, '127.0.0.1', r))
   try {
     await fetch(`http://127.0.0.1:${server.address().port}/session`, {
-      method: 'POST', headers: { [RELAY_SECRET_HEADER]: DRIVER, [RELAY_URL_HEADER]: RELAY_URL }, body: JSON.stringify(body()),
+      method: 'POST', headers: RELAY_HEADERS, body: JSON.stringify(body()),
     })
     await until(() => vcl.tracking.statuses.some(s => s.status === 'pairing'), 'the pairing status')
     const outcome = await stop()

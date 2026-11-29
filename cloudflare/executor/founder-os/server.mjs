@@ -14,7 +14,7 @@
 // allowlist that carries that key and nothing else of value.
 //
 // Autopilot sessions (autopilot.mjs) also need the relay driver bearer. The
-// Worker sends it as a header on that one /session request, so it is in this
+// Worker sends it as the authorization header on that one /session request, so it is in this
 // process's memory while the session runs and never in the env, a file or
 // /status.
 
@@ -25,12 +25,13 @@ import { executeAutopilotSession, isAutopilotSkill, prepareAutopilotSession } fr
 
 const MAX_BODY_BYTES = 256 * 1024
 
-export const RELAY_SECRET_HEADER = 'x-autopilot-driver-secret'
+export const RELAY_SECRET_HEADER = 'authorization'
 export const RELAY_URL_HEADER = 'x-autopilot-relay-url'
 
 function relayFrom(req) {
   const one = v => (typeof v === 'string' && v ? v : null)
-  return { url: one(req.headers[RELAY_URL_HEADER]), secret: one(req.headers[RELAY_SECRET_HEADER]) }
+  const bearer = /^Bearer (.+)$/.exec(one(req.headers[RELAY_SECRET_HEADER]) ?? '')
+  return { url: one(req.headers[RELAY_URL_HEADER]), secret: bearer ? bearer[1] : null }
 }
 
 function readBody(req) {

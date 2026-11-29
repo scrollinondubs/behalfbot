@@ -36,7 +36,9 @@ export async function startMockVcl() {
   // Autopilot sessions: what each /tracking-setup and /funnel call carried,
   // per founder, in arrival order. `tracking.fail` makes one route answer an
   // error: { '/tracking-setup/secret': 500 }.
-  const tracking = { statuses: [], secrets: [], results: [], reachEmail: [], fail: {} }
+  // `tracking.amplitude`, when a test sets { apiKey, secretKey }, is what the
+  // connect proof checks the saved pair against.
+  const tracking = { statuses: [], secrets: [], results: [], reachEmail: [], fail: {}, amplitude: null }
 
   const state = {
     founders,
@@ -64,9 +66,9 @@ export async function startMockVcl() {
       return row
     },
     // Like VCL, a token is minted for one session and so one skill.
-    mintToken(founder_id, { ttlMs = 15 * 60 * 1000, skill = null } = {}) {
+    mintToken(founder_id, { ttlMs = 15 * 60 * 1000, skill = null, sessionId = randomUUID() } = {}) {
       const token = `tok_${randomUUID().replace(/-/g, '')}`
-      tokens.set(token, { founder_id, session_id: randomUUID(), expires_at: new Date(Date.now() + ttlMs).toISOString(), skill })
+      tokens.set(token, { founder_id, session_id: sessionId, expires_at: new Date(Date.now() + ttlMs).toISOString(), skill })
       return token
     },
     tokenInfo: token => tokens.get(token),
@@ -214,8 +216,14 @@ export async function startMockVcl() {
       if (m === 'POST' && p === '/tracking-setup/secret') {
         if (!['amplitude_api_key', 'amplitude_secret_key'].includes(body.item) || typeof body.value !== 'string' || !body.value) return fail(400, 'bad_request')
         tracking.secrets.push({ founder_id: fid, item: body.item, value: body.value })
-        // Never echoes the value.
-        return send(200, { ok: true, item: body.item })
+        // Once both items are held VCL runs its Amplitude connect proof, and
+        // says whether the pair worked. Never echoes a value.
+        const latest = item => tracking.secrets.findLast(s => s.founder_id === fid && s.item === item)?.value
+        const api = latest('amplitude_api_key')
+        const secret = latest('amplitude_secret_key')
+        const connected = !!api && !!secret &&
+          (tracking.amplitude === null || (api === tracking.amplitude.apiKey && secret === tracking.amplitude.secretKey))
+        return send(200, { ok: true, item: body.item, connected })
       }
       if (m === 'POST' && p === '/tracking-setup/result') {
         tracking.results.push({ founder_id: fid, ...body })

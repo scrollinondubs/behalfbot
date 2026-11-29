@@ -275,8 +275,8 @@ bridge in the shim.
 - **Where the relay bearer lives.** `AUTOPILOT_DRIVER_SECRET` is a Worker
   secret. It is **not** in the FounderOS container env (and nowhere near the
   Asks container): a coach session in that container can Read files, and
-  `/proc/1/environ` is a file. The Worker sends it as a header on the one
-  internal `/session` request for these two skills
+  `/proc/1/environ` is a file. The Worker sends it as the `authorization`
+  header on the one internal `/session` request for these two skills
   (`src/founder-os-env.ts`), and the shim holds it in memory for that
   session. `/status`, logs, claude's args and claude's env never carry it.
 - **What the model gets.** Tools `snapshot`, `click`, `type`, `navigate`,
@@ -296,9 +296,14 @@ bridge in the shim.
   page.
 - **Typing the API key into GTM.** `type` takes `saved_item:
   "amplitude_api_key"` in place of `text`: shim code types the value it holds
-  into the founder's own browser and the model still never sees it. Only the
-  API key can be typed back (it is public by design; it ships in the page's
-  tracking snippet). The secret key cannot.
+  into the founder's own browser and the model still never sees it. The item
+  name on a save is the model's own claim, so three things must hold before
+  anything is typed: VCL answered a secret post with `connected: true`
+  (Amplitude accepted the two saved values as API key and secret key, so the
+  one filed as the API key is the API key), the tab is on
+  `tagmanager.google.com`, and `submit` is off. Otherwise the tool refuses
+  and tells the model to have the founder paste the key in a `human_step`.
+  The secret key can never be typed.
 - **Status.** Shim code posts `pairing`, `human_step`, `running`, `done` and
   `failed`; the model only adds progress lines (`report_progress`). A session
   is `done` only if the model recorded what the skill is for (`report_result`
@@ -311,7 +316,11 @@ bridge in the shim.
 - **Limits.** 15 minutes to pair, 45 minutes of work, 5 USD of model spend
   per session (`--max-budget-usd`). `sleepAfter` stays 20 minutes; the
   container's `onActivityExpired` leaves it running while the shim reports a
-  session in flight, for at most 75 minutes from the session's start.
+  session in flight, for at most 75 minutes from the session's start. That
+  hook only runs on Cloudflare, so no test here covers it: after a deploy,
+  check that an instance still stops about 20 minutes after a coach session
+  ends and after an Autopilot session ends (`wrangler containers list`, or
+  the instance count in the dashboard).
 - **VCL must mint a longer token for these two skills.** The 15-minute
   session token outlives a coach session but not a setup: these sessions call
   the ledger for up to an hour after the 202. 75 minutes or more.

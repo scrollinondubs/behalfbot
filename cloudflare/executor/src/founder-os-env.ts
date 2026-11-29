@@ -45,7 +45,9 @@ export function founderOsEnvVars(env: FounderOsConfig): Record<string, string> {
 // Must match AUTOPILOT_SKILLS in founder-os/autopilot.mjs (a test holds the
 // two together).
 export const AUTOPILOT_SKILLS: readonly string[] = ['setup-tracking', 'read-substack-stats']
-export const RELAY_SECRET_HEADER = 'x-autopilot-driver-secret'
+// The bearer rides in `authorization`, the one header name log pipelines
+// redact as a matter of course.
+export const RELAY_SECRET_HEADER = 'authorization'
 export const RELAY_URL_HEADER = 'x-autopilot-relay-url'
 
 // Headers for the internal Worker -> FounderOS container /session request.
@@ -55,7 +57,7 @@ export function sessionForwardHeaders(env: FounderOsConfig, skill: unknown): Rec
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   if (typeof skill !== 'string' || !AUTOPILOT_SKILLS.includes(skill)) return headers
   if (!env.AUTOPILOT_DRIVER_SECRET || !env.AUTOPILOT_RELAY_URL) return null
-  headers[RELAY_SECRET_HEADER] = env.AUTOPILOT_DRIVER_SECRET
+  headers[RELAY_SECRET_HEADER] = `Bearer ${env.AUTOPILOT_DRIVER_SECRET}`
   headers[RELAY_URL_HEADER] = env.AUTOPILOT_RELAY_URL
   return headers
 }
@@ -67,9 +69,26 @@ export function sessionForwardHeaders(env: FounderOsConfig, skill: unknown): Rec
 // awake for good.
 export const KEEP_AWAKE_CEILING_MS = 75 * 60 * 1000
 
-export async function sessionInFlight(fetchStatus: () => Promise<Response>, now: number): Promise<boolean> {
+export const STATUS_TIMEOUT_MS = 5000
+
+export async function sessionInFlight(
+  fetchStatus: () => Promise<Response>,
+  now: number,
+  timeoutMs: number = STATUS_TIMEOUT_MS,
+): Promise<boolean> {
   try {
-    const res = await fetchStatus()
+    // A shim that does not answer reads as idle: the container stops as it
+    // would have without this check.
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('status timeout')), timeoutMs)
+    })
+    let res: Response
+    try {
+      res = await Promise.race([fetchStatus(), late])
+    } finally {
+      if (timer !== null) clearTimeout(timer)
+    }
     if (!res.ok) return false
     const body = (await res.json()) as { inFlight?: { startedAt?: unknown } | null }
     const startedAt = typeof body?.inFlight?.startedAt === 'string' ? Date.parse(body.inFlight.startedAt) : NaN

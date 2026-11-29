@@ -50,7 +50,7 @@ test('the bearer is forwarded for the two Autopilot skills and for nothing else'
   for (const skill of AUTOPILOT_SKILLS) {
     assert.deepEqual(sessionForwardHeaders(env, skill), {
       'content-type': 'application/json',
-      [RELAY_SECRET_HEADER]: DRIVER,
+      authorization: `Bearer ${DRIVER}`,
       [RELAY_URL_HEADER]: 'https://relay.example',
     })
   }
@@ -69,6 +69,7 @@ test('an Autopilot skill on a Worker without the bearer or the relay URL is refu
 test('the Worker and the shim agree on the skill names and the header names', () => {
   assert.deepEqual([...AUTOPILOT_SKILLS].sort(), Object.keys(SHIM_SKILLS).sort())
   assert.equal(shim.RELAY_SECRET_HEADER, RELAY_SECRET_HEADER)
+  assert.equal(RELAY_SECRET_HEADER, 'authorization')
   assert.equal(shim.RELAY_URL_HEADER, RELAY_URL_HEADER)
 })
 
@@ -85,4 +86,6 @@ test('keep-awake: only while the shim reports a session in flight, and never pas
   assert.equal(await sessionInFlight(async () => new Response('nope', { status: 500 }), now), false)
   assert.equal(await sessionInFlight(async () => new Response('not json'), now), false)
   assert.equal(await sessionInFlight(async () => { throw new Error('container gone') }, now), false)
+  // A shim that never answers reads as idle, after the timeout.
+  assert.equal(await sessionInFlight(() => new Promise(() => {}), now, 20), false)
 })

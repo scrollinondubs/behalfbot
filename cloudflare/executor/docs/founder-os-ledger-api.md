@@ -283,7 +283,14 @@ request names it.
 | `POST /tracking-setup/result` | `{ gtm_container_id?, amplitude_region?, events?: { engaged: string[], actions: string[], purchase: string[] }, notes? }` | Saves the GTM id on the venture and the event mapping in `FunnelEvents` |
 | `POST /funnel/posts/reach-email` | `{ rows: [{ campaign, opens }] }` | Sets `reach_email` on `fos_funnel_posts` (a typed value still wins) |
 
-Any 2xx is success; the executor reads nothing from the response bodies.
+Any 2xx is success. The executor reads one field from one response:
+`POST /tracking-setup/secret` answers `{ "connected": true }` once both keys
+are held and the Amplitude connect proof passed with them, and
+`{ "connected": false }` (or no field) otherwise. Until it has seen
+`connected: true` on the latest secret post, the executor will not type the
+saved API key into Google Tag Manager for the model, and the founder pastes
+it by hand instead. The proof is what tells a correctly filed API key from a
+secret key the model filed under the wrong name.
 
 What the executor sends, and when:
 
