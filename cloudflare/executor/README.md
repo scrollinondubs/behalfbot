@@ -197,7 +197,8 @@ VCL server  -> POST /founder-os/sessions   (Bearer FOUNDER_OS_TRIGGER_TOKEN)
 ```
 
 - **No database credential.** The container env is
-  `BEHALFBOT_ANTHROPIC_API_KEY` and `FOUNDER_OS_VCL_API_BASE`. Ledger access
+  `BEHALFBOT_ANTHROPIC_API_KEY` and `FOUNDER_OS_VCL_API_BASE`, and that is
+  still all of it after Autopilot sessions (below). Ledger access
   goes only through VCL's tenant-scoped API, using the short-lived token VCL
   mints for one `founder_id`. Contract:
   [docs/founder-os-ledger-api.md](docs/founder-os-ledger-api.md).
@@ -240,6 +241,106 @@ Deploy additions (gated like everything else here):
 `wrangler secret put FOUNDER_OS_TRIGGER_TOKEN` (mint fresh, store in
 Vaultwarden, give the same value to VCL's server env). Do not put any other
 secret into the FounderOS container.
+
+### Autopilot sessions: `setup-tracking` and `read-substack-stats`
+
+Two skills drive the founder's own browser through the relay in
+`cloudflare/installer` and the Behalf.bot Autopilot extension, to set up
+Amplitude and Google Tag Manager for a venture and to read Substack post
+stats. They come in on the same route with a different body:
+
+```
+VCL server  -> POST /founder-os/sessions   (Bearer FOUNDER_OS_TRIGGER_TOKEN)
+               { founder_id, skill, session_token, project_id, site_host, blog_host?, blog_kind?, message? }
+  Worker    -> adds the relay bearer and URL as headers, for these two skills only
+    shim    -> VCL GET /me, GET /content/skill; answer 202
+            -> relay: end leftover sessions, POST /autopilot/sessions
+               { customer: "fos-<project_id>", runbook, extra_hosts: [site_host, blog_host] }
+            -> VCL POST /tracking-setup/status { status: "pairing", pair_code }
+            -> wait up to 15 min for the extension (a fresh code before each 10-min one lapses)
+            -> claude -p --bare, no built-in tools, one MCP server: the tools below
+            -> relay DELETE the session; VCL status done or failed; POST /session/result
+```
+
+`founder-os/autopilot.mjs` is the whole of it; `founder-os/autopilot-tools.mjs`
+is the stdio MCP server claude starts, which only forwards to a loopback
+bridge in the shim.
+
+- **Request shape.** `project_id` is 1 to 60 of `a-z 0-9 -` (it becomes the
+  relay customer `fos-<project_id>`, which the relay takes only in that
+  shape). `site_host` is required for `setup-tracking`; `blog_host` is
+  optional; both are bare hostnames. `stage`, `artifact_refs` and `focus` are
+  ignored. The skill is whatever `GET /content/skill` serves under the same
+  name; it needs no frontmatter `type`.
+- **Where the relay bearer lives.** `AUTOPILOT_DRIVER_SECRET` is a Worker
+  secret. It is **not** in the FounderOS container env (and nowhere near the
+  Asks container): a coach session in that container can Read files, and
+  `/proc/1/environ` is a file. The Worker sends it as the `authorization`
+  header on the one internal `/session` request for these two skills
+  (`src/founder-os-env.ts`), and the shim holds it in memory for that
+  session. `/status`, logs, claude's args and claude's env never carry it.
+- **What the model gets.** Tools `snapshot`, `click`, `type`, `navigate`,
+  `scroll`, `wait`, `human_step` (+ `human_step_wait`), `save_secret`,
+  `report_progress`, `report_result`, `report_reach_email`, with the semantics
+  of new-jaxity `scripts/autopilot-mcp.mjs`. No Read, Glob, Grep or any other
+  built-in (`--tools ""`), no relay bearer, no ledger token. `read-substack-stats`
+  gets no `save_secret` and no `report_result`.
+- **Keys.** `save_secret(ref, item)` takes `amplitude_api_key` or
+  `amplitude_secret_key`. Shim code tells the extension to read the field,
+  takes the value from the relay once, and posts it to VCL
+  `POST /tracking-setup/secret`. The model sees `{"saved": true, "item"}`.
+  The shim then cuts that value (and its base64 and URL-encoded forms) out of
+  every later tool result, command label, ledger body and log line, and cuts
+  anything key-shaped (32+ hex characters, Google key shapes) from tool
+  results before a key is saved, since Amplitude prints both keys on the
+  page.
+- **Typing the API key into GTM.** `type` takes `saved_item:
+  "amplitude_api_key"` in place of `text`: shim code types the value it holds
+  into the founder's own browser and the model still never sees it. The item
+  name on a save is the model's own claim, so three things must hold before
+  anything is typed: VCL answered a secret post with `connected: true`
+  (Amplitude accepted the two saved values as API key and secret key, so the
+  one filed as the API key is the API key), the tab is on
+  `tagmanager.google.com`, and `submit` is off. Otherwise the tool refuses
+  and tells the model to have the founder paste the key in a `human_step`.
+  The secret key can never be typed.
+- **Status.** Shim code posts `pairing`, `human_step`, `running`, `done` and
+  `failed`; the model only adds progress lines (`report_progress`). A session
+  is `done` only if the model recorded what the skill is for (`report_result`
+  for `setup-tracking`, `report_reach_email` for `read-substack-stats`);
+  finishing without it is `failed: incomplete`.
+- **Every exit cleans up.** Pair timeout (`failed: pair_timeout`), claude
+  crashing or running past 45 minutes, a relay error and SIGTERM
+  (`failed: aborted`) each end the relay session, post the status and post
+  `/session/result`.
+- **Limits.** 15 minutes to pair, 45 minutes of work, 5 USD of model spend
+  per session (`--max-budget-usd`). `sleepAfter` stays 20 minutes; the
+  container's `onActivityExpired` leaves it running while the shim reports a
+  session in flight, for at most 75 minutes from the session's start. That
+  hook only runs on Cloudflare, so no test here covers it: after a deploy,
+  check that an instance still stops about 20 minutes after a coach session
+  ends and after an Autopilot session ends (`wrangler containers list`, or
+  the instance count in the dashboard).
+- **VCL must mint a longer token for these two skills.** The 15-minute
+  session token outlives a coach session but not a setup: these sessions call
+  the ledger for up to an hour after the 202. 75 minutes or more.
+- **Tests:** `founder-os/test/autopilot.test.mjs` runs the shim against the
+  installer's real router and relay core (driver bearer), the mock VCL, and
+  the real stdio tool server, with a scripted model and a fake extension
+  socket. `test/founder-os-env.test.mjs` proves neither container env carries
+  the bearer.
+
+Deploy additions for Autopilot sessions (after `behalfbot-installer` has the
+same secret and is deployed, see its README):
+
+```bash
+npx wrangler secret put AUTOPILOT_DRIVER_SECRET   # same value as on behalfbot-installer
+GITHUB_PAT=... ./build.sh && CLOUDFLARE_API_TOKEN=... ./deploy.sh
+```
+
+`AUTOPILOT_RELAY_URL` is a plain var in `wrangler.jsonc`. Until the secret is
+set, an Autopilot skill answers `503 autopilot_not_configured` and coach
+sessions are unaffected.
 
 ## Follow-ups (out of scope for this PR)
 

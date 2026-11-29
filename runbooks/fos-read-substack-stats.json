@@ -1,0 +1,16 @@
+{
+  "id": "fos-read-substack-stats",
+  "task": "FounderOS post stats (the founder's own Substack): read how many people opened each post's email. Read only; never change, publish, delete or send anything",
+  "allow": ["substack.com"],
+  "start_url": "https://substack.com/",
+  "steps": [
+    { "id": "signin", "human": "Sign in to Substack in this tab. Press Done when you see your publication dashboard." },
+    { "id": "read", "do": "Open the publication's posts list and read the email opens for each post. Snapshot and navigate only: do not press publish, send, delete or any toggle." }
+  ],
+  "accept": "FounderOS has the email opens per post. Nothing in the Substack account changed.",
+  "notes": [
+    "Read-only by design: every step is snapshot or navigate. No form submits and no save_secret step.",
+    "A publication on its own domain is added per session (extra_hosts).",
+    "Subscriber lists and emails are personal data: do not open the Subscribers page."
+  ]
+}

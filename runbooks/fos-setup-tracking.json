@@ -1,0 +1,21 @@
+{
+  "id": "fos-setup-tracking",
+  "task": "FounderOS tracking setup (the founder's own Amplitude, Google Tag Manager and blog): create or find the Amplitude project and its keys, add one Amplitude tag in a GTM container, put the container on the blog, and read which events exist",
+  "allow": ["amplitude.com", "tagmanager.google.com", "accounts.google.com", "substack.com"],
+  "start_url": "https://app.amplitude.com/",
+  "steps": [
+    { "id": "amplitude-signin", "human": "Sign in to Amplitude in this tab, or create a free account. Press Done when you see your Amplitude home page." },
+    { "id": "amplitude-keys", "do": "Create or find the project for this venture, open its settings and send the API key and the secret key with save_secret. The values never come back to the driver." },
+    { "id": "gtm-signin", "human": "Sign in to Google Tag Manager in this tab. Press Done when you see your Tag Manager account list." },
+    { "id": "gtm-tag", "do": "Create the container for the founder's site, add the Amplitude tag on all pages with the saved API key and the project's region, and publish it." },
+    { "id": "blog", "do": "If the blog is on Substack, set the GTM container ID in the publication's analytics settings. Otherwise tell the founder where the container snippet goes on their site." },
+    { "id": "events", "do": "Read the Amplitude event list and suggest which events count as engaged, action and purchase." },
+    { "id": "substack-stats", "do": "Read email opens per post from the Substack post stats." }
+  ],
+  "accept": "Amplitude has a project with both keys saved to FounderOS, GTM has a published container with one Amplitude tag on all pages, the blog carries the container, and FounderOS has the container ID and the starter event mapping.",
+  "notes": [
+    "Every sign-in, 2FA prompt and approve screen is a human step. The driver never types a password.",
+    "The founder's site and blog hosts are added per session (extra_hosts), so this file lists only the vendor sites.",
+    "Only the FounderOS driver bearer and the admin bearer may pair this runbook's sessions; the driver bearer can use no other runbook."
+  ]
+}

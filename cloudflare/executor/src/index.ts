@@ -14,6 +14,7 @@
 import { Container, getContainer } from '@cloudflare/containers'
 import { deepHealthz } from './healthz'
 import { gatedTrigger } from './queue-gate'
+import { asksEnvVars, founderOsEnvVars, sessionForwardHeaders, sessionInFlight } from './founder-os-env'
 
 interface Env {
   EXECUTOR_CONTAINER: DurableObjectNamespace<ExecutorContainer>
@@ -28,6 +29,14 @@ interface Env {
   // Plain var: base URL of the tenant-scoped ledger API
   // (docs/founder-os-ledger-api.md). Not a secret.
   FOUNDER_OS_VCL_API_BASE?: string
+  // FounderOS Autopilot sessions (skills setup-tracking and
+  // read-substack-stats). The bearer is the relay's driver bearer, the same
+  // value as behalfbot-installer's AUTOPILOT_DRIVER_SECRET. It is sent to the
+  // FounderOS container on the one internal request that needs it and is in
+  // no container's env (src/founder-os-env.ts says why).
+  AUTOPILOT_DRIVER_SECRET?: string
+  // Plain var: the relay's base URL. Not a secret.
+  AUTOPILOT_RELAY_URL?: string
   // Shared secret the Mac mini poke authenticates with. Minted fresh for
   // this Worker; not reused from any other system.
   EXECUTOR_TRIGGER_TOKEN: string
@@ -66,14 +75,7 @@ export class ExecutorContainer extends Container<Env> {
 
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env)
-    this.envVars = {
-      DATABASE_URL: env.DATABASE_URL,
-      DATABASE_AUTH_TOKEN: env.DATABASE_AUTH_TOKEN,
-      ENCRYPTION_SECRET: env.ENCRYPTION_SECRET,
-      GITHUB_PAT: env.GITHUB_PAT,
-      BEHALFBOT_ANTHROPIC_API_KEY: env.BEHALFBOT_ANTHROPIC_API_KEY,
-      RESEND_API_KEY: env.RESEND_API_KEY,
-    }
+    this.envVars = asksEnvVars(env)
   }
 }
 
@@ -89,10 +91,24 @@ export class FounderOSContainer extends Container<Env> {
 
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env)
-    this.envVars = {
-      BEHALFBOT_ANTHROPIC_API_KEY: env.BEHALFBOT_ANTHROPIC_API_KEY,
-      FOUNDER_OS_VCL_API_BASE: env.FOUNDER_OS_VCL_API_BASE ?? '',
+    this.envVars = founderOsEnvVars(env)
+  }
+
+  // An Autopilot session outlasts sleepAfter with no request to renew it.
+  // Returning without stopping leaves the container up for another window
+  // (the library renews the timer after this hook).
+  //
+  // Read against @cloudflare/containers 0.3.7 alarm(): the hook runs only
+  // when the container is running, and alarm() has already set the next
+  // alarm before calling it, so skipping the stop leaves the loop going and
+  // this is asked again one sleepAfter later. The running guard is here too
+  // because containerFetch would start a stopped container.
+  override async onActivityExpired(): Promise<void> {
+    if (this.ctx.container?.running) {
+      const busy = await sessionInFlight(() => this.containerFetch(new Request('http://container/status')), Date.now())
+      if (busy) return
     }
+    await super.onActivityExpired()
   }
 }
 
@@ -113,22 +129,21 @@ async function handleFounderOs(request: Request, env: Env, url: URL): Promise<Re
       return Response.json({ error: 'body_too_large' }, { status: 413 })
     }
     let founderId: unknown
+    let skill: unknown
     try {
-      founderId = (JSON.parse(text) as { founder_id?: unknown }).founder_id
+      ;({ founder_id: founderId, skill } = JSON.parse(text) as { founder_id?: unknown; skill?: unknown })
     } catch {
       return Response.json({ error: 'bad_request' }, { status: 400 })
     }
     if (typeof founderId !== 'string' || !UUID_RE.test(founderId)) {
       return Response.json({ error: 'bad_request', message: 'founder_id must be a UUID' }, { status: 400 })
     }
+    const headers = sessionForwardHeaders(env, skill)
+    if (!headers) {
+      return Response.json({ started: false, error: 'autopilot_not_configured' }, { status: 503 })
+    }
     const container = getContainer(env.FOUNDER_OS_CONTAINER, founderId.toLowerCase())
-    return container.fetch(
-      new Request('http://container/session', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: text,
-      }),
-    )
+    return container.fetch(new Request('http://container/session', { method: 'POST', headers, body: text }))
   }
 
   if (request.method === 'GET' && url.pathname === '/founder-os/status') {

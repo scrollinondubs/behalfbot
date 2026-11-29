@@ -13,6 +13,10 @@
 //   admin  GET  /autopilot/:session/cmd/:id     -> poll           for replies that outlast one request
 //   admin  POST /autopilot/:session/secret      -> takeSecret     one-shot, raw value, then gone
 //
+// A second bearer, the FounderOS driver, reaches the customer and session
+// routes only, and only for a customer named fos-* on a runbook in
+// DRIVER_RUNBOOKS (router.ts enforces it, driverOwnsSession answers it).
+//
 // Socket rule (#281): a close only starts a RECONNECT_GRACE_MS hold; the
 // extension comes back with the same token and replaces the socket. "bye"
 // from the extension or the driver's DELETE ends a session at once.
@@ -53,6 +57,53 @@ export const SESSION_RE = /^aps_[0-9A-HJKMNP-TV-Z]{26}$/
 // tables keep their names) and can never pass INSTALL_ID_RE.
 export const CUSTOMER_ID_RE = /^apcu_[0-9A-HJKMNP-TV-Z]{26}$/
 const CUSTOMER_JOURNAL_KEEP = 1000
+
+// What the FounderOS driver bearer may touch: these runbooks, for customers
+// with this name shape, and nothing else on the relay.
+export const DRIVER_RUNBOOKS: readonly string[] = ['fos-setup-tracking', 'fos-read-substack-stats']
+export const FOS_CUSTOMER_RE = /^fos-[a-z0-9-]{1,60}$/
+export const MAX_EXTRA_HOSTS = 5
+// Lowercase LDH labels under an alphabetic (or punycode) top-level label, so
+// an IP address, a port, a wildcard, a path and a single label all fail.
+const HOST_RE = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/
+const LOCAL_TLDS = new Set(['localhost', 'local', 'internal', 'lan', 'home', 'corp', 'test', 'invalid', 'example', 'onion'])
+// An allowlist entry also matches its subdomains (chrome-ext/policy.js), so
+// "co.uk" would open every site under it. Not a full public suffix list:
+// just the second-level labels registries reuse.
+const SHARED_SECOND_LEVEL = new Set(['co', 'com', 'org', 'net', 'gov', 'edu', 'ac', 'or', 'ne', 'go', 'mil', 'nom'])
+
+// The per-session sites a caller adds to a runbook's allowlist (the founder's
+// own site and blog). Strict on purpose: anything this lets through, the
+// extension will drive.
+export function parseExtraHosts(raw: unknown): { ok: true; hosts: string[] } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, hosts: [] }
+  if (!Array.isArray(raw)) return { ok: false, error: 'extra_hosts must be an array of hostnames' }
+  if (raw.length > MAX_EXTRA_HOSTS) return { ok: false, error: `extra_hosts takes at most ${MAX_EXTRA_HOSTS} hostnames` }
+  const hosts: string[] = []
+  for (const h of raw) {
+    if (typeof h !== 'string' || !HOST_RE.test(h)) return { ok: false, error: 'extra_hosts entries must be bare lowercase hostnames like example.com: no scheme, port, path, wildcard or IP address' }
+    const labels = h.split('.')
+    if (LOCAL_TLDS.has(labels[labels.length - 1])) return { ok: false, error: 'extra_hosts entries must be public hostnames' }
+    if (labels.length === 2 && SHARED_SECOND_LEVEL.has(labels[0])) return { ok: false, error: 'extra_hosts entries must be a site, not a shared suffix like co.uk' }
+    if (!hosts.includes(h)) hosts.push(h)
+  }
+  return { ok: true, hosts }
+}
+
+function mergeAllow(allow: string[], extraJson: string | null | undefined): string[] {
+  if (!extraJson) return allow
+  let extra: unknown
+  try {
+    extra = JSON.parse(extraJson)
+  } catch {
+    return allow
+  }
+  // Checked again on the way out: a row is only ever written from
+  // parseExtraHosts, and this keeps it that way if the table is edited.
+  const parsed = parseExtraHosts(extra)
+  if (!parsed.ok) return allow
+  return [...allow, ...parsed.hosts.filter((h) => !allow.includes(h))]
+}
 
 // A ref from the snapshot is a backendDOMNodeId. CDP wants an int32 and
 // rejects "2378", so accept the forms a caller copies out of "[2378]".
@@ -166,11 +217,14 @@ export const AUTOPILOT_DDL = [
     seq INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT NOT NULL, line TEXT NOT NULL, at INTEGER NOT NULL)`,
 ]
 
-// Columns added after the first deploy; ap_session already exists there.
-const AP_SESSION_ADDED = ['disconnected_at INTEGER', 'last_seen INTEGER']
+// Columns added after the first deploy; the tables already exist there.
+const ADDED_COLUMNS: Record<string, string[]> = {
+  ap_session: ['disconnected_at INTEGER', 'last_seen INTEGER', 'extra_hosts TEXT'],
+  ap_code: ['extra_hosts TEXT'],
+}
 
-type SessionRow = Omit<Session, 'allow' | 'task' | 'start_url'> & { runbook: string }
-const SESSION_COLS = 'session_id, install_id, runbook, created_at, connected_at, tab_url, disconnected_at, last_seen'
+type SessionRow = Omit<Session, 'allow' | 'task' | 'start_url'> & { runbook: string; extra_hosts: string | null }
+const SESSION_COLS = 'session_id, install_id, runbook, created_at, connected_at, tab_url, disconnected_at, last_seen, extra_hosts'
 
 export type Out = { status: number; body: Record<string, unknown> }
 
@@ -242,8 +296,10 @@ export class AutopilotCore {
   constructor(d: AutopilotDeps) {
     this.d = d
     for (const ddl of AUTOPILOT_DDL) d.sql.exec(ddl)
-    const have = new Set(this.rows<{ name: string }>('PRAGMA table_info(ap_session)').map((c) => c.name))
-    for (const col of AP_SESSION_ADDED) if (!have.has(col.split(' ')[0])) d.sql.exec(`ALTER TABLE ap_session ADD COLUMN ${col}`)
+    for (const [table, cols] of Object.entries(ADDED_COLUMNS)) {
+      const have = new Set(this.rows<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => c.name))
+      for (const col of cols) if (!have.has(col.split(' ')[0])) d.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col}`)
+    }
   }
 
   private rows<T>(q: string, ...b: unknown[]): T[] {
@@ -263,7 +319,8 @@ export class AutopilotCore {
 
   private view(r: SessionRow): Session {
     const rb = runbook(r.runbook) as Runbook
-    return { ...r, allow: rb.allow, task: rb.task, start_url: rb.start_url }
+    const { extra_hosts, ...row } = r
+    return { ...row, allow: mergeAllow(rb.allow, extra_hosts), task: rb.task, start_url: rb.start_url }
   }
 
   private async journal(ownerId: string, line: string): Promise<void> {
@@ -297,16 +354,18 @@ export class AutopilotCore {
 
   // ---- admin: pairing code ----------------------------------------------
 
-  async createCode(installId: string, runbookId: string, devRunbooks: boolean): Promise<Out> {
+  async createCode(installId: string, runbookId: string, devRunbooks: boolean, extraHosts: string[] = []): Promise<Out> {
     const rb = runbook(runbookId)
     if (!rb || (rb.dev_only && !devRunbooks)) return { status: 400, body: { error: `unknown runbook ${runbookId}` } }
     const now = this.d.now()
     let code = newCode()
     while (this.rows('SELECT 1 FROM ap_code WHERE code = ?', code).length) code = newCode()
-    this.d.sql.exec('INSERT INTO ap_code (code, install_id, runbook, expires_at) VALUES (?, ?, ?, ?)', code, installId, rb.id, now + CODE_TTL_MS)
+    const extra = extraHosts.length ? JSON.stringify(extraHosts) : null
+    const allow = mergeAllow(rb.allow, extra)
+    this.d.sql.exec('INSERT INTO ap_code (code, install_id, runbook, expires_at, extra_hosts) VALUES (?, ?, ?, ?, ?)', code, installId, rb.id, now + CODE_TTL_MS, extra)
     await this.scheduleSweep()
-    await this.journal(installId, `pairing code issued for "${rb.task}", sites: ${rb.allow.join(', ')}`)
-    return { status: 201, body: { code, expires_at: Math.floor((now + CODE_TTL_MS) / 1000), allow: rb.allow, task: rb.task } }
+    await this.journal(installId, `pairing code issued for "${rb.task}", sites: ${allow.join(', ')}`)
+    return { status: 201, body: { code, expires_at: Math.floor((now + CODE_TTL_MS) / 1000), allow, task: rb.task } }
   }
 
   // ---- admin: autopilot-only customers ----------------------------------
@@ -320,18 +379,37 @@ export class AutopilotCore {
 
   // Same code as createCode, owned by a named customer instead of an install.
   // The relay has no Discord client, so this path cannot post anywhere.
-  async createCustomerCode(rawName: unknown, runbookId: string, devRunbooks: boolean): Promise<Out> {
+  // extra_hosts widens the allowlist, so only the runbooks written to take
+  // per-session sites accept it, whoever asks.
+  async createCustomerCode(rawName: unknown, runbookId: string, devRunbooks: boolean, rawExtraHosts?: unknown): Promise<Out> {
     const key = nameKey(rawName)
     if (!key) return { status: 400, body: { error: 'customer must be a name, 1 to 100 characters' } }
     const rb = runbook(runbookId)
     if (!rb || (rb.dev_only && !devRunbooks)) return { status: 400, body: { error: `unknown runbook ${runbookId}` } }
+    const extra = parseExtraHosts(rawExtraHosts)
+    if (!extra.ok) return { status: 400, body: { error: extra.error } }
+    if (extra.hosts.length && !DRIVER_RUNBOOKS.includes(rb.id)) {
+      return { status: 400, body: { error: `extra_hosts is only accepted for ${DRIVER_RUNBOOKS.join(', ')}` } }
+    }
     let c = this.customerRow(rawName)
     if (!c) {
       c = { customer_id: `apcu_${ulid(this.d.now())}`, name: String(rawName).trim().replace(/\s+/g, ' ') }
       this.d.sql.exec('INSERT INTO ap_customer (customer_id, name, name_key, created_at) VALUES (?, ?, ?, ?)', c.customer_id, c.name, key, this.d.now())
     }
-    const r = await this.createCode(c.customer_id, rb.id, devRunbooks)
+    const r = await this.createCode(c.customer_id, rb.id, devRunbooks, extra.hosts)
     return { status: r.status, body: { customer_id: c.customer_id, customer: c.name, ...r.body } }
+  }
+
+  // The driver bearer's whole reach over sessions: owned by a customer named
+  // fos-*, on a driver runbook. An install's session, another customer's, or
+  // a fos-* customer's session an admin paired on some other runbook all
+  // answer false, the same as a session that does not exist.
+  driverOwnsSession(sessionId: string): boolean {
+    const [r] = this.rows<{ runbook: string; name_key: string }>(
+      'SELECT s.runbook AS runbook, c.name_key AS name_key FROM ap_session s JOIN ap_customer c ON c.customer_id = s.install_id WHERE s.session_id = ?',
+      sessionId,
+    )
+    return !!r && FOS_CUSTOMER_RE.test(r.name_key) && DRIVER_RUNBOOKS.includes(r.runbook)
   }
 
   customerView(rawName: unknown): Out {
@@ -351,7 +429,7 @@ export class AutopilotCore {
 
     const code = normalizeCode(rawCode)
     const [row] = code
-      ? this.rows<{ install_id: string; runbook: string; expires_at: number }>('SELECT install_id, runbook, expires_at FROM ap_code WHERE code = ?', code)
+      ? this.rows<{ install_id: string; runbook: string; expires_at: number; extra_hosts: string | null }>('SELECT install_id, runbook, expires_at, extra_hosts FROM ap_code WHERE code = ?', code)
       : []
     // Single use: the code is gone whether or not it was still valid.
     if (code) this.d.sql.exec('DELETE FROM ap_code WHERE code = ?', code)
@@ -367,16 +445,17 @@ export class AutopilotCore {
     const token = b64url(crypto.getRandomValues(new Uint8Array(32)))
     const sessionId = `aps_${ulid(now)}`
     this.d.sql.exec(
-      'INSERT INTO ap_session (session_id, token_hash, install_id, runbook, created_at) VALUES (?, ?, ?, ?, ?)',
+      'INSERT INTO ap_session (session_id, token_hash, install_id, runbook, created_at, extra_hosts) VALUES (?, ?, ?, ?, ?, ?)',
       sessionId,
       await sha256Hex(token),
       row.install_id,
       rb.id,
       now,
+      row.extra_hosts ?? null,
     )
     await this.scheduleSweep()
     await this.journal(row.install_id, `browser paired (session ${sessionId})`)
-    return { status: 200, body: { token, session: sessionId, allow: rb.allow, task: rb.task, start_url: rb.start_url } }
+    return { status: 200, body: { token, session: sessionId, allow: mergeAllow(rb.allow, row.extra_hosts), task: rb.task, start_url: rb.start_url } }
   }
 
   // Called for GET /autopilot/ws before the upgrade. One socket per session.

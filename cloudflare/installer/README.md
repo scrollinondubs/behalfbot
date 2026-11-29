@@ -64,7 +64,8 @@ Behalfbot-site (Vercel)
 | `POST /installs/:id/close` | admin | Closes now: what GC does at day 14. |
 | `POST /installs/:id/finish` | admin | `{"status": "done" or "failed"}` starts the GC clock. Stand-in until the runbook agent exists. |
 
-Both bearers use a constant-time compare, and an unset secret matches nothing.
+All three bearers (site, admin, and the FounderOS driver below) use the same
+constant-time compare, and an unset secret matches nothing.
 
 ## Behaviour
 
@@ -91,14 +92,59 @@ session's site allowlist; `local-test` only pairs when the Worker runs with
 |---|---|---|
 | `POST /installs/:id/autopilot/code` | admin | `{"runbook"}` (default `google-places`). Returns a single-use `XXX-XXX` code, 10 minutes. |
 | `GET /installs/:id/autopilot` | admin | Sessions for the install: id, connected, allowlist, tab URL. |
-| `POST /autopilot/sessions` | admin | `{"customer", "runbook"}`. A code for an autopilot-only customer (see below). Returns `customer_id` (`apcu_...`) plus the same fields as the install route. |
-| `GET /autopilot/sessions?customer=` | admin | That customer's sessions and journal, by name (case and spacing ignored). |
+| `POST /autopilot/sessions` | admin, driver | `{"customer", "runbook", "extra_hosts"?}`. A code for an autopilot-only customer (see below). Returns `customer_id` (`apcu_...`) plus the same fields as the install route. |
+| `GET /autopilot/sessions?customer=` | admin, driver | That customer's sessions and journal, by name (case and spacing ignored). |
 | `POST /autopilot/pair` | the code | `{"code"}` returns the session token and allowlist. Over 20 failed attempts in a minute returns 429. |
 | `GET /autopilot/ws?token=` | the token | The extension's socket. One per session. |
-| `POST /autopilot/:session/cmd` | admin | A `RelayCommand` plus `wait_ms` (max 25000). Returns the reply, or `202 {"pending"}` to poll. |
-| `GET /autopilot/:session/cmd/:id?wait_ms=` | admin | Polls a pending reply (a "Your turn" step). |
-| `POST /autopilot/:session/secret` | admin | `{"item"}` returns a captured value once, as `text/plain`, then deletes it. |
-| `DELETE /autopilot/:session` | admin | Ends the session now. |
+| `POST /autopilot/:session/cmd` | admin, driver | A `RelayCommand` plus `wait_ms` (max 25000). Returns the reply, or `202 {"pending"}` to poll. |
+| `GET /autopilot/:session/cmd/:id?wait_ms=` | admin, driver | Polls a pending reply (a "Your turn" step). |
+| `POST /autopilot/:session/secret` | admin, driver | `{"item"}` returns a captured value once, as `text/plain`, then deletes it. |
+| `DELETE /autopilot/:session` | admin, driver | Ends the session now. |
+
+"driver" is the FounderOS driver bearer, which reaches those six routes under
+the limits in the next section and no other route on this Worker.
+
+### The FounderOS driver bearer (`AUTOPILOT_DRIVER_SECRET`)
+
+The executor's FounderOS container drives a founder's browser for two skills
+(`cloudflare/executor/founder-os/autopilot.mjs`). It gets its own bearer so
+that a leak there cannot reach installs, other customers or other runbooks.
+The admin bearer is unchanged.
+
+| Route | What the driver bearer may do |
+|---|---|
+| `POST /autopilot/sessions` | `customer` must match `^fos-[a-z0-9-]{1,60}$` as sent (no trimming, no lower-casing) and `runbook` must be `fos-setup-tracking` or `fos-read-substack-stats` (`DRIVER_RUNBOOKS`). There is no default runbook. Anything else is `403 forbidden`. |
+| `GET /autopilot/sessions?customer=` | Same customer rule, else `403`. |
+| `POST /autopilot/:session/cmd`, `GET .../cmd/:id`, `POST .../secret`, `DELETE /autopilot/:session` | Only a session owned by a `fos-*` customer **on a driver runbook**. Any other session (an install's, a named customer's, a `fos-*` customer's session an admin paired on another runbook) answers `404 no such session`, the same as an id nobody holds. |
+| every other route, including ones that do not exist | `401 unauthorized`, as for a made-up token |
+
+- The driver may not send the `screenshot` op (`403`). No FounderOS tool takes
+  one, and a screenshot shows more of the founder's screen than a tool needs.
+- If both secrets were ever set to one value, the admin check runs first, so
+  the admin bearer is never narrowed.
+- `test/autopilot-driver.test.mjs` holds the proofs: a table over every route
+  in `router.ts`, non-fos customers, other runbooks, other owners' sessions,
+  an unset secret.
+
+### `extra_hosts`
+
+A runbook file fixes the vendor sites. A FounderOS session also needs the
+founder's own site and blog, which differ per venture, so
+`POST /autopilot/sessions` takes `extra_hosts` and merges it into **that
+session's** allowlist (the pair reply, the session list and the journal line
+all show the merged list; the runbook and the customer's next session do not
+change).
+
+- At most 5 entries. Each is a bare lowercase hostname with two or more
+  labels and an alphabetic (or punycode) top-level label: no scheme, port,
+  path, wildcard, IP address, `localhost` or reserved name (`.local`,
+  `.internal`, `.test` and the like). An entry matches its subdomains, like
+  every allowlist entry, so a shared suffix such as `co.uk` or `com.au` is
+  refused too. That last check is a short list of reused second-level labels,
+  not a public suffix list.
+- Only the two driver runbooks accept it, from either bearer. `extra_hosts`
+  on any other runbook is `400`, so no existing runbook's allowlist can be
+  widened.
 
 - **Secrets.** A `save_secret` reply's value is held in the DO's storage for at
   most 5 minutes and leaves only through the secret route, once. The cmd reply
@@ -152,7 +198,11 @@ The secret set is closed. Customer secrets live in per-install DO storage, never
 | `INSTALLER_SITE_SECRET` | Bearer shared with the Behalfbot-site Vercel app. |
 | `INSTALLER_ADMIN_SECRET` | Bearer for the admin routes and the journal link. |
 
-Mint the two bearers fresh (32+ random bytes) and store all six in Vaultwarden.
+| `AUTOPILOT_DRIVER_SECRET` | Optional. Bearer for the FounderOS executor shim, limited as described under "The FounderOS driver bearer". The same value is set on `behalfbot-executor`. Unset means no driver bearer exists. |
+
+Mint the bearers fresh (32+ random bytes each, never one value for two of
+them) and store them in Vaultwarden. The driver bearer goes in as
+`behalfbot-autopilot-driver-secret`.
 
 ## Develop
 
@@ -177,6 +227,22 @@ done
 ./deploy.sh                          # typecheck + tests, then wrangler deploy
 curl -s https://behalfbot-installer.<subdomain>.workers.dev/healthz
 ```
+
+Adding the FounderOS driver bearer (after the PR that introduced it merges;
+installer first, then the executor, so the executor never holds a bearer the
+relay does not know):
+
+```bash
+# Mint 32+ random bytes into Vaultwarden (behalfbot-autopilot-driver-secret) first.
+npx wrangler secret put AUTOPILOT_DRIVER_SECRET     # in cloudflare/installer
+./deploy.sh                                         # the new ap_code / ap_session columns are added on first request
+# then cloudflare/executor: same secret name, same value, and its deploy.sh
+```
+
+Check after that deploy, with the driver bearer: `GET /installs?status=all`
+answers 401, `POST /autopilot/sessions {"customer":"Chelsea","runbook":"google-places"}`
+answers 403, and `POST /autopilot/sessions {"customer":"fos-deploy-check","runbook":"fos-read-substack-stats"}`
+answers 201 (the unused code lapses in 10 minutes).
 
 End-to-end check after a deploy: create an admin install, `PUT` a test
 project's Hetzner token, `POST /installs/:id/hetzner-server`, then
