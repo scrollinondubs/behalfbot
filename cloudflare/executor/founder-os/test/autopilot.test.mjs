@@ -360,7 +360,7 @@ test('claude gets no built-in tools, no relay bearer and no ledger token; its to
   assert.deepEqual(Object.keys(rec.mcp.env).sort(), ['AUTOPILOT_BRIDGE_TOKEN', 'AUTOPILOT_BRIDGE_URL'])
   assert.match(rec.mcp.env.AUTOPILOT_BRIDGE_URL, /^http:\/\/127\.0\.0\.1:\d+$/)
   assert.deepEqual(rec.mcp.args, [TOOLS_SERVER_PATH])
-  assert.deepEqual(rec.tools, ['snapshot', 'click', 'type', 'navigate', 'scroll', 'wait', 'human_step', 'human_step_wait', 'save_secret', 'report_progress', 'report_result', 'report_reach_email'])
+  assert.deepEqual(rec.tools, ['snapshot', 'click', 'type', 'navigate', 'scroll', 'wait', 'human_step', 'human_step_wait', 'save_secret', 'report_progress', 'report_result', 'report_reach_email', 'report_post_history'])
   // The bridge is gone with the session.
   await assert.rejects(fetch(`${rec.mcp.env.AUTOPILOT_BRIDGE_URL}/tools`, { headers: { authorization: `Bearer ${rec.mcp.env.AUTOPILOT_BRIDGE_TOKEN}` } }))
 })
@@ -510,13 +510,82 @@ test('read-substack-stats: read-only tools, the Substack runbook, done once the 
   })
   assert.equal(outcome.status, 'completed')
   assert.deepEqual(founder.paired.allow, ['substack.com', 'letters.acme-rockets.com'])
-  assert.deepEqual(rec.tools, ['snapshot', 'click', 'type', 'navigate', 'scroll', 'wait', 'human_step', 'human_step_wait', 'report_progress', 'report_reach_email'])
+  assert.deepEqual(rec.tools, ['snapshot', 'click', 'type', 'navigate', 'scroll', 'wait', 'human_step', 'human_step_wait', 'report_progress', 'report_reach_email', 'report_post_history'])
   assert.match(rec.results[1].text, /unknown tool save_secret/)
   assert.match(rec.results[2].text, /unknown tool report_result/)
   assert.deepEqual(vcl.tracking.reachEmail[0].rows, [{ campaign: 'why-i-stopped-hiring-devs', opens: 120 }, { campaign: 'founderos-is-live', opens: 143 }])
   assert.deepEqual(vcl.tracking.secrets, [])
   assert.equal(founder.ws.commands().filter(c => c.op === 'save_secret').length, 0)
   assert.match(rec.args[rec.args.indexOf('--append-system-prompt') + 1], /This session reads only/)
+})
+
+const statsBody = () => body({ skill: 'read-substack-stats', site_host: undefined, blog_host: 'letters.acme-rockets.com' })
+
+test('report_post_history forwards the rows to VCL as read, leaves out what the page did not show, and completes the session', async () => {
+  const { outcome, rec } = await run(statsBody(), async call => {
+    await call('report_post_history', {
+      rows: [
+        { campaign: ' founderos-is-now-live ', title: ' FounderOS is Now Live ', published_at: '2026-11-17', views: 143, opens: 53, sent: 133, clicks: 5 },
+        { campaign: 'web-only-post', title: 'A web-only post', published_at: null, views: 12, opens: null },
+      ],
+    })
+    return 'Read 2 posts.'
+  })
+  assert.equal(outcome.status, 'completed')
+  assert.deepEqual(vcl.tracking.postHistory, [{
+    founder_id: A,
+    rows: [
+      { campaign: 'founderos-is-now-live', title: 'FounderOS is Now Live', published_at: '2026-11-17T00:00:00.000Z', views: 143, opens: 53, sent: 133, clicks: 5 },
+      { campaign: 'web-only-post', title: 'A web-only post', views: 12 },
+    ],
+  }])
+  assert.deepEqual(vcl.tracking.reachEmail, [])
+  // VCL's answer goes back to the model, so it can name what did not match.
+  assert.equal(rec.results[0].text, 'recorded 2 posts (matched 1; created 1)')
+  assert.equal(vcl.tracking.statuses.at(-1).status, 'done')
+  const system = rec.args[rec.args.indexOf('--append-system-prompt') + 1]
+  assert.match(system, /report_post_history, then the email opens with report_reach_email/)
+})
+
+test('report_post_history refuses a bad batch before anything reaches VCL', async () => {
+  const row = { campaign: 'a-post', title: 'A post', views: 1 }
+  const { outcome, rec } = await run(statsBody(), async call => {
+    await call('report_post_history', { rows: [] })
+    await call('report_post_history', { rows: Array.from({ length: 101 }, (_, i) => ({ ...row, campaign: `post-${i}` })) })
+    await call('report_post_history', { rows: [{ title: 'No slug', views: 1 }] })
+    await call('report_post_history', { rows: [{ campaign: 'no-title', views: 1 }] })
+    await call('report_post_history', { rows: [{ ...row, views: -1 }] })
+    await call('report_post_history', { rows: [{ ...row, opens: 12.5 }] })
+    await call('report_post_history', { rows: [{ ...row, sent: '133' }] })
+    await call('report_post_history', { rows: [{ ...row, published_at: 'last Tuesday' }] })
+    await call('report_post_history', { rows: [{ ...row, founder_id: B }] })
+    return 'stopped'
+  })
+  assert.match(rec.results[0].text, /1 to 100 posts/)
+  assert.match(rec.results[1].text, /1 to 100 posts/)
+  assert.match(rec.results[2].text, /needs a campaign/)
+  assert.match(rec.results[3].text, /needs a title/)
+  assert.match(rec.results[4].text, /views must be a whole number/)
+  assert.match(rec.results[5].text, /opens must be a whole number/)
+  assert.match(rec.results[6].text, /sent must be a whole number/)
+  assert.match(rec.results[7].text, /published_at must be a date/)
+  for (const r of rec.results.slice(0, 8)) assert.equal(r.isError, true)
+  // An unknown field is dropped, never forwarded.
+  assert.equal(rec.results[8].isError, false)
+  assert.deepEqual(vcl.tracking.postHistory, [{ founder_id: A, rows: [row] }])
+  assert.equal(outcome.status, 'completed')
+})
+
+test('a VCL that refuses the history is told to the model as a code, and the session is not done on it', async () => {
+  vcl.tracking.fail['/funnel/posts/history'] = 403
+  const { outcome, rec } = await run(statsBody(), async call => {
+    await call('report_post_history', { rows: [{ campaign: 'a-post', title: 'A post', views: 1 }] })
+    return 'could not record'
+  })
+  assert.equal(rec.results[0].isError, true)
+  assert.match(rec.results[0].text, /FounderOS did not accept that/)
+  assert.equal(outcome.status, 'failed')
+  assert.equal(outcome.error, 'incomplete')
 })
 
 test('a key VCL refuses is not kept for typing, and is still scrubbed from what the model sees', async () => {

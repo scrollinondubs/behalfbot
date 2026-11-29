@@ -281,7 +281,8 @@ bridge in the shim.
   session. `/status`, logs, claude's args and claude's env never carry it.
 - **What the model gets.** Tools `snapshot`, `click`, `type`, `navigate`,
   `scroll`, `wait`, `human_step` (+ `human_step_wait`), `save_secret`,
-  `report_progress`, `report_result`, `report_reach_email`, with the semantics
+  `report_progress`, `report_result`, `report_reach_email`,
+  `report_post_history`, with the semantics
   of new-jaxity `scripts/autopilot-mcp.mjs`. No Read, Glob, Grep or any other
   built-in (`--tools ""`), no relay bearer, no ledger token. `read-substack-stats`
   gets no `save_secret` and no `report_result`.
@@ -307,7 +308,8 @@ bridge in the shim.
 - **Status.** Shim code posts `pairing`, `human_step`, `running`, `done` and
   `failed`; the model only adds progress lines (`report_progress`). A session
   is `done` only if the model recorded what the skill is for (`report_result`
-  for `setup-tracking`, `report_reach_email` for `read-substack-stats`);
+  for `setup-tracking`; `report_post_history` or `report_reach_email` for
+  `read-substack-stats`);
   finishing without it is `failed: incomplete`.
 - **Every exit cleans up.** Pair timeout (`failed: pair_timeout`), claude
   crashing or running past 45 minutes, a relay error and SIGTERM

@@ -38,7 +38,7 @@ export async function startMockVcl() {
   // error: { '/tracking-setup/secret': 500 }.
   // `tracking.amplitude`, when a test sets { apiKey, secretKey }, is what the
   // connect proof checks the saved pair against.
-  const tracking = { statuses: [], secrets: [], results: [], reachEmail: [], fail: {}, amplitude: null }
+  const tracking = { statuses: [], secrets: [], results: [], reachEmail: [], postHistory: [], fail: {}, amplitude: null }
 
   const state = {
     founders,
@@ -233,6 +233,11 @@ export async function startMockVcl() {
         if (!Array.isArray(body.rows)) return fail(400, 'bad_request')
         tracking.reachEmail.push({ founder_id: fid, rows: body.rows })
         return send(200, { ok: true, updated: body.rows.length })
+      }
+      if (m === 'POST' && p === '/funnel/posts/history') {
+        if (!Array.isArray(body.rows) || body.rows.length === 0 || body.rows.length > 100) return fail(400, 'bad_request')
+        tracking.postHistory.push({ founder_id: fid, rows: body.rows })
+        return send(200, { matched: 1, created: body.rows.length - 1, unmatched: [] })
       }
 
       if (m === 'POST' && p === '/session/result') {
