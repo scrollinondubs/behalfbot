@@ -282,6 +282,7 @@ request names it.
 | `POST /tracking-setup/secret` | `{ item: 'amplitude_api_key' \| 'amplitude_secret_key', value }` | Held encrypted until both arrive. Then it runs the existing Amplitude connect path (region detect + event-list proof) and stores it in `fos_funnel_connections`. It never echoes the value back. |
 | `POST /tracking-setup/result` | `{ gtm_container_id?, amplitude_region?, events?: { engaged: string[], actions: string[], purchase: string[] }, notes? }` | Saves the GTM id on the venture and the event mapping in `FunnelEvents` |
 | `POST /funnel/posts/reach-email` | `{ rows: [{ campaign, opens }] }` | Sets `reach_email` on `fos_funnel_posts` (a typed value still wins) |
+| `POST /funnel/posts/history` | `{ rows: [{ campaign, title, published_at?, views?, opens?, sent?, clicks? }] }` | The blog's own numbers for its past posts: sets `substack_views`, `substack_opens`, `substack_sent`, `substack_clicks` and `history_source = 'substack'` on `fos_funnel_posts`. Idempotent by `(project_id, campaign)`; a post with no FounderOS row gets one |
 
 Any 2xx is success. The executor reads one field from one response:
 `POST /tracking-setup/secret` answers `{ "connected": true }` once both keys
@@ -316,6 +317,13 @@ What the executor sends, and when:
   as done after the first for `setup-tracking`.
 - **`reach-email`.** 1 to 200 rows; `campaign` is the post's slug as the
   model read it (at most 200 chars), `opens` a whole number.
+- **`history`.** 1 to 100 rows a call; the model calls again for more.
+  `campaign` is the post's slug (at most 200 chars), `title` at most 300,
+  `published_at` an ISO timestamp when the model read a date. `views`,
+  `opens`, `sent` and `clicks` are whole numbers, each sent only when the
+  page showed it: a number that was not read is left out, never sent as 0,
+  and VCL keeps the value it had. The answer's counts and `unmatched` list go
+  back to the model as text, as they do for `reach-email`.
 - **`POST /session/result`** still closes the session, with `writes: []` and
   the summary as `reply`.
 

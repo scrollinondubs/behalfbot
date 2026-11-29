@@ -37,17 +37,19 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 export const TOOLS_SERVER_PATH = join(HERE, 'autopilot-tools.mjs')
 
 // skill -> the relay runbook it pairs for, the keys it may save, and the
-// report that makes the session count as done.
+// reports that make the session count as done (any one of them). The stats
+// read takes either report, so it also completes on a VCL whose skill text
+// still asks only for email opens.
 export const AUTOPILOT_SKILLS = Object.freeze({
   'setup-tracking': Object.freeze({
     runbook: 'fos-setup-tracking',
     secrets: Object.freeze(['amplitude_api_key', 'amplitude_secret_key']),
-    needs: 'result',
+    needs: Object.freeze(['result']),
   }),
   'read-substack-stats': Object.freeze({
     runbook: 'fos-read-substack-stats',
     secrets: Object.freeze([]),
-    needs: 'reach_email',
+    needs: Object.freeze(['post_history', 'reach_email']),
   }),
 })
 
@@ -326,6 +328,45 @@ const CHALLENGE_STEP = "This page wants to check you're a person. Do the check i
 const REF = { ref: { type: ['integer', 'string'], description: 'A [ref] number from the latest snapshot, e.g. 2378' } }
 const EVENT_LIST = { type: 'array', items: { type: 'string', maxLength: 100 }, maxItems: 20 }
 
+export const MAX_HISTORY_ROWS = 100
+const HISTORY_COUNTS = ['views', 'opens', 'sent', 'clicks']
+const COUNT = { type: ['integer', 'null'], minimum: 0 }
+
+// One past post as the blog's own stats show it. A number the page did not
+// show is left out: it is never sent as 0.
+function historyRow(r) {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) throw new Error('each row is { campaign, title, published_at, views, opens, sent, clicks }')
+  if (typeof r.campaign !== 'string' || !r.campaign.trim() || r.campaign.length > 200) throw new Error('each row needs a campaign of at most 200 characters')
+  if (typeof r.title !== 'string' || !r.title.trim() || r.title.length > 300) throw new Error('each row needs a title of at most 300 characters')
+  const row = { campaign: r.campaign.trim(), title: r.title.trim() }
+  if (r.published_at !== undefined && r.published_at !== null) {
+    if (typeof r.published_at !== 'string' || r.published_at.length > 40 || !/^\d{4}-\d{2}-\d{2}/.test(r.published_at) || Number.isNaN(Date.parse(r.published_at))) {
+      throw new Error('published_at must be a date like 2026-03-14 or 2026-03-14T09:30:00Z')
+    }
+    row.published_at = new Date(r.published_at).toISOString()
+  }
+  for (const key of HISTORY_COUNTS) {
+    const v = r[key]
+    if (v === undefined || v === null) continue
+    if (!Number.isInteger(v) || v < 0 || v > 1e9) throw new Error(`${key} must be a whole number, 0 or more, or left out when the page does not show it`)
+    row[key] = v
+  }
+  return row
+}
+
+// What VCL answered a report with, for the model: counts, and the posts it
+// could not place. Slugs and titles only, cut short.
+function matchLine(answer) {
+  if (!answer || typeof answer !== 'object') return ''
+  const parts = []
+  for (const key of ['updated', 'matched', 'created', 'kept_typed']) {
+    if (Number.isInteger(answer[key])) parts.push(`${key} ${answer[key]}`)
+  }
+  const unmatched = Array.isArray(answer.unmatched) ? answer.unmatched.filter(u => typeof u === 'string').slice(0, 50).map(u => u.slice(0, 80)) : []
+  if (unmatched.length) parts.push(`unmatched: ${unmatched.join(', ')}`)
+  return parts.length ? ` (${parts.join('; ')})` : ''
+}
+
 function eventNames(v, field) {
   if (v === undefined) return []
   if (!Array.isArray(v) || v.length > 20 || !v.every(e => typeof e === 'string' && e.trim() && e.length <= 100)) {
@@ -345,7 +386,7 @@ export function createTools({ relay, sessionId, customer, ledger, spec, scrubber
   // only once `verified` is set.
   const held = new Map()
   let verified = false
-  const reported = { result: false, reach_email: false }
+  const reported = { result: false, reach_email: false, post_history: false }
   let challengeOp = true
 
   async function send(rawCmd, { totalMs = 30_000, mayPend = false } = {}) {
@@ -608,7 +649,7 @@ export function createTools({ relay, sessionId, customer, ledger, spec, scrubber
         return 'noted'
       },
     },
-    ...(spec.needs === 'result'
+    ...(spec.needs.includes('result')
       ? [{
           name: 'report_result',
           description: 'Record the finished setup: the GTM container id, the Amplitude region, and which Amplitude events count as engaged, action and purchase. Call it once, when the setup is done.',
@@ -668,9 +709,43 @@ export function createTools({ relay, sessionId, customer, ledger, spec, scrubber
           if (!Number.isInteger(r.opens) || r.opens < 0 || r.opens > 1e9) throw new Error('opens must be a whole number, 0 or more')
           return { campaign: r.campaign.trim(), opens: r.opens }
         })
-        await ledger.funnelReachEmail(scrubber.deepValues({ rows: clean }))
+        const answer = await ledger.funnelReachEmail(scrubber.deepValues({ rows: clean }))
         reported.reach_email = true
-        return `recorded ${clean.length} posts`
+        return `recorded ${clean.length} posts${matchLine(answer)}`
+      },
+    },
+    {
+      name: 'report_post_history',
+      description: `Record the blog's own numbers for its past posts, as read from the Substack dashboard: one row per published post, at most ${MAX_HISTORY_ROWS} rows a call (call again for more). campaign is the post's slug (the last part of its URL, after /p/). views, opens, sent and clicks are whole numbers as the page shows them; leave one out when the page does not show it, never send 0 for a number you did not see. Sending a post again replaces its numbers.`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          rows: {
+            type: 'array',
+            maxItems: MAX_HISTORY_ROWS,
+            items: {
+              type: 'object',
+              properties: {
+                campaign: { type: 'string', maxLength: 200 },
+                title: { type: 'string', maxLength: 300 },
+                published_at: { type: 'string', description: 'The post date, e.g. 2026-03-14' },
+                views: COUNT,
+                opens: COUNT,
+                sent: COUNT,
+                clicks: COUNT,
+              },
+              required: ['campaign', 'title'],
+            },
+          },
+        },
+        required: ['rows'],
+      },
+      run: async ({ rows }) => {
+        if (!Array.isArray(rows) || rows.length === 0 || rows.length > MAX_HISTORY_ROWS) throw new Error(`rows must hold 1 to ${MAX_HISTORY_ROWS} posts; send more in another call`)
+        const clean = rows.map(historyRow)
+        const answer = await ledger.funnelPostHistory(scrubber.deepValues({ rows: clean }))
+        reported.post_history = true
+        return `recorded ${clean.length} posts${matchLine(answer)}`
       },
     },
   ]
@@ -778,9 +853,9 @@ export function buildAutopilotPrompts(session, allow) {
       : ['- This session reads only. Do not press publish, send, delete, save or any toggle.']),
     '- Change only what the skill names. If a step would delete, publish or pay for something the skill does not name, stop and ask with human_step.',
     '- After each step of the skill, call report_progress with the step name and one plain line for the founder.',
-    spec.needs === 'result'
-      ? '- When the setup is finished, call report_result once. If you read Substack email opens, send them with report_reach_email.'
-      : '- When you have the email opens per post, call report_reach_email once.',
+    spec.needs.includes('result')
+      ? '- When the setup is finished, call report_result once. If you read the Substack post stats, send them with report_post_history first, then the email opens with report_reach_email.'
+      : '- When you have the numbers per post, send them with report_post_history, then the email opens with report_reach_email. If the skill names only one of the two, call that one.',
     '- If you cannot finish, say plainly what is left. Do not report a result you did not see on the page.',
     '',
     'End with a short plain-text summary for the founder: what is set up, and anything they still need to do.',
@@ -1000,7 +1075,7 @@ export async function executeAutopilotSession(session, deps) {
       signal,
     })
     const reply = scrubber.scrub(result.text)
-    outcome = tools.reported[spec.needs]
+    outcome = spec.needs.some(n => tools.reported[n])
       ? { session_id: sessionId, status: 'completed', reply, writes: [], usage: result.usage }
       // The model stopped without recording what the skill is for.
       : { session_id: sessionId, status: 'failed', error: 'incomplete', reply, writes: [], usage: result.usage }

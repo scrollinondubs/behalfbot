@@ -154,6 +154,7 @@ export function createLedgerClient({ baseUrl, token, fetchImpl = globalThis.fetc
     trackingSecret: args => call('POST', '/tracking-setup/secret', args),
     trackingResult: args => call('POST', '/tracking-setup/result', args),
     funnelReachEmail: args => call('POST', '/funnel/posts/reach-email', args),
+    funnelPostHistory: args => call('POST', '/funnel/posts/history', args),
 
     // This session's skill, whole SKILL.md: { base_sha, name, text }. VCL
     // picks it from the token's session, never from the request.
