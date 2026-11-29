@@ -20,6 +20,11 @@ export const SKILLS = {
     '# Basic review (fixture)\n\nReview one submission against its card and end with a founderos-verdict block.'),
   'founder-os-basic-judge': skill('founder-os-basic-judge', ['type: basic-skill', 'track: basic', 'role: judge'],
     '# Unknown role (fixture)'),
+  // Autopilot skills keep VCL's own names (no founder-os- prefix) and need no
+  // frontmatter type: one with and one without.
+  'setup-tracking': skill('setup-tracking', ['type: autopilot-skill'],
+    '# Set up tracking (fixture)\n\nLorem ipsum: save both keys, add the tag, report the result.'),
+  'read-substack-stats': '# Read Substack stats (fixture)\n\nLorem ipsum: read the opens per post and report them.\n',
 }
 
 const card = (id, stage, order, gate) =>

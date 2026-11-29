@@ -33,12 +33,17 @@ export async function startMockVcl() {
   let stageContent = null
   // GET /safari/corpus works the same way: 404 until a test serves something.
   let safariCorpus = null
+  // Autopilot sessions: what each /tracking-setup and /funnel call carried,
+  // per founder, in arrival order. `tracking.fail` makes one route answer an
+  // error: { '/tracking-setup/secret': 500 }.
+  const tracking = { statuses: [], secrets: [], results: [], reachEmail: [], fail: {} }
 
   const state = {
     founders,
     rows,
     requests,
     sessionResults,
+    tracking,
     addFounder({ stage = 1, name = 'Test founder' } = {}) {
       const founder_id = randomUUID()
       founders.set(founder_id, {
@@ -198,6 +203,28 @@ export async function startMockVcl() {
         }
         if (body.decision === 'pass' && body.stage >= 3) return fail(422, 'ledger_error')
         return insert('gate_decisions', { stage: body.stage, gate_id: body.gate_id, decision: body.decision, decided_by: body.decided_by, sean_signoff: false, evidence: body.evidence, rationale: body.rationale })
+      }
+
+      if (m === 'POST' && Object.hasOwn(tracking.fail, p)) return fail(tracking.fail[p], 'forced_failure')
+      if (m === 'POST' && p === '/tracking-setup/status') {
+        if (!['pairing', 'running', 'human_step', 'done', 'failed'].includes(body.status)) return fail(400, 'bad_request')
+        tracking.statuses.push({ founder_id: fid, ...body })
+        return send(200, { ok: true })
+      }
+      if (m === 'POST' && p === '/tracking-setup/secret') {
+        if (!['amplitude_api_key', 'amplitude_secret_key'].includes(body.item) || typeof body.value !== 'string' || !body.value) return fail(400, 'bad_request')
+        tracking.secrets.push({ founder_id: fid, item: body.item, value: body.value })
+        // Never echoes the value.
+        return send(200, { ok: true, item: body.item })
+      }
+      if (m === 'POST' && p === '/tracking-setup/result') {
+        tracking.results.push({ founder_id: fid, ...body })
+        return send(200, { ok: true })
+      }
+      if (m === 'POST' && p === '/funnel/posts/reach-email') {
+        if (!Array.isArray(body.rows)) return fail(400, 'bad_request')
+        tracking.reachEmail.push({ founder_id: fid, rows: body.rows })
+        return send(200, { ok: true, updated: body.rows.length })
       }
 
       if (m === 'POST' && p === '/session/result') {
