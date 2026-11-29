@@ -15,6 +15,7 @@ export const ENV = {
   ANTHROPIC_API_KEY: 'test-anthropic-not-real',
   INSTALLER_SITE_SECRET: 'site-secret-for-tests',
   INSTALLER_ADMIN_SECRET: 'admin-secret-for-tests',
+  AUTOPILOT_DRIVER_SECRET: 'driver-secret-for-tests',
 }
 
 export const BOT_ID = '200000000000000001'
@@ -105,7 +106,7 @@ export function fakeBox({ reportFp } = {}) {
 
 // A whole installer: registry + per-install cores + router, wired the way
 // index.ts wires the DOs.
-export function makeWorld({ clock = new Clock(), discord = fakeDiscord(), box = fakeBox() } = {}) {
+export function makeWorld({ clock = new Clock(), discord = fakeDiscord(), box = fakeBox(), env = ENV } = {}) {
   const alarms = new Map()
   const registry = new RegistryCore({ sql: sqlite(), now: clock.now })
   const installs = new Map()
@@ -119,7 +120,7 @@ export function makeWorld({ clock = new Clock(), discord = fakeDiscord(), box = 
         new InstallCore({
           sql: sqlite(),
           kv: store,
-          env: ENV,
+          env,
           fetch: discord.fetch,
           now: clock.now,
           setAlarm: async (at) => { alarms.set(id, at) },
@@ -132,7 +133,7 @@ export function makeWorld({ clock = new Clock(), discord = fakeDiscord(), box = 
   }
   const autopilot = fakeRelay({ clock, install })
   const deps = {
-    env: ENV,
+    env,
     reserve: async (p) => registry.reserve(p),
     exists: async (id) => registry.exists(id),
     list: async (f) => registry.list(f),
@@ -149,7 +150,9 @@ export function makeWorld({ clock = new Clock(), discord = fakeDiscord(), box = 
       }),
       deps,
     )
-  return { clock, discord, box, registry, install, stores, alarms, request, autopilot }
+  // The Worker's own entry point, for callers that build their own Request.
+  const fetch = (req) => handle(req, deps)
+  return { clock, discord, box, registry, install, stores, alarms, request, fetch, autopilot }
 }
 
 // A fake extension socket. `answer` turns each RelayCommand into the reply
@@ -200,7 +203,8 @@ export function fakeRelay({ clock, install }) {
   })
   const api = {
     createCode: (id, rb) => core.createCode(id, rb, true),
-    createCustomerCode: (c, rb) => core.createCustomerCode(c, rb, true),
+    createCustomerCode: (c, rb, extra) => core.createCustomerCode(c, rb, true, extra),
+    driverOwnsSession: (s) => core.driverOwnsSession(s),
     customerView: (c) => core.customerView(c),
     pair: (c) => core.pair(c),
     listSessions: (id) => core.listSessions(id),

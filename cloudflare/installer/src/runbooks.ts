@@ -16,6 +16,8 @@ import outlookContactsExport from '../../../runbooks/outlook-contacts-export.jso
 import icloudContactsExport from '../../../runbooks/icloud-contacts-export.json' with { type: 'json' }
 import anthropicAdminKey from '../../../runbooks/anthropic-admin-key.json' with { type: 'json' }
 import podiaCapture from '../../../runbooks/podia-capture.json' with { type: 'json' }
+import fosSetupTracking from '../../../runbooks/fos-setup-tracking.json' with { type: 'json' }
+import fosReadSubstackStats from '../../../runbooks/fos-read-substack-stats.json' with { type: 'json' }
 
 export interface Runbook {
   id: string
@@ -43,6 +45,8 @@ const ALL: Runbook[] = [
   icloudContactsExport as Runbook,
   anthropicAdminKey as Runbook,
   podiaCapture as Runbook,
+  fosSetupTracking as Runbook,
+  fosReadSubstackStats as Runbook,
 ]
 
 export function runbook(id: string): Runbook | null {

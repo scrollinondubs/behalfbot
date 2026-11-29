@@ -24,6 +24,16 @@
 //   GET    /autopilot/:session/cmd/:cid  admin bearer  ?wait_ms= poll a pending reply
 //   POST   /autopilot/:session/secret    admin bearer  {item} -> the raw value once, text/plain
 //   DELETE /autopilot/:session           admin bearer  end the session now
+//
+// The FounderOS driver bearer (AUTOPILOT_DRIVER_SECRET) is a second, narrower
+// key for the executor's FounderOS container. It works on six routes only:
+//   POST   /autopilot/sessions           customer fos-*, runbook in DRIVER_RUNBOOKS, extra_hosts?
+//   GET    /autopilot/sessions?customer= customer fos-*
+//   POST   /autopilot/:session/cmd       \
+//   GET    /autopilot/:session/cmd/:cid   | only a session a fos-* customer
+//   POST   /autopilot/:session/secret     | owns on a driver runbook
+//   DELETE /autopilot/:session           /
+// Every other route answers it 401, as it would a made-up token.
 
 import { bearerMatches } from './auth.ts'
 import { INSTALL_ID_RE } from './ids.ts'
@@ -31,7 +41,7 @@ import { parseCreate, parsePatch, type CreatePayload } from './payload.ts'
 import { PROBES, type Probe } from './install.ts'
 import { INSTALL_STATUSES, type InstallListing, type InstallStatus } from './schema.ts'
 import type { InstallerSecrets, Reply } from './types.ts'
-import { SESSION_RE, type Out } from './autopilot.ts'
+import { DRIVER_RUNBOOKS, FOS_CUSTOMER_RE, SESSION_RE, type Out } from './autopilot.ts'
 
 export interface InstallApi {
   init(p: CreatePayload, installId: string, origin: string): Promise<Reply>
@@ -48,7 +58,8 @@ export interface InstallApi {
 
 export interface AutopilotApi {
   createCode(installId: string, runbookId: string): Promise<Out>
-  createCustomerCode(customer: unknown, runbookId: string): Promise<Out>
+  createCustomerCode(customer: unknown, runbookId: string, extraHosts?: unknown): Promise<Out>
+  driverOwnsSession(sessionId: string): Promise<boolean> | boolean
   customerView(customer: string): Promise<Out> | Out
   pair(code: unknown): Promise<Out>
   listSessions(installId: string): Promise<Out> | Out
@@ -59,7 +70,7 @@ export interface AutopilotApi {
 }
 
 export interface RouterDeps {
-  env: Pick<InstallerSecrets, 'INSTALLER_SITE_SECRET' | 'INSTALLER_ADMIN_SECRET'>
+  env: Pick<InstallerSecrets, 'INSTALLER_SITE_SECRET' | 'INSTALLER_ADMIN_SECRET' | 'AUTOPILOT_DRIVER_SECRET'>
   reserve(p: CreatePayload): Promise<{ install_id: string; created: boolean }>
   list(filter: string): Promise<InstallListing[]>
   exists(installId: string): Promise<boolean>
@@ -113,7 +124,7 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
   }
 
   if (url.pathname.startsWith('/autopilot/') || /^\/installs\/[^/]+\/autopilot(\/code)?$/.test(url.pathname)) {
-    return autopilotRoute(req, url, deps, admin)
+    return autopilotRoute(req, url, deps, admin, () => bearerMatches(auth, deps.env.AUTOPILOT_DRIVER_SECRET))
   }
 
   const m = /^\/installs\/([^/]+)(\/journal|\/homework|\/server|\/finish|\/hetzner-token|\/hetzner-server|\/probe|\/close)?$/.exec(url.pathname)
@@ -186,7 +197,18 @@ function waitParam(v: unknown): number | undefined {
   return typeof n === 'number' && Number.isFinite(n) ? n : undefined
 }
 
-async function autopilotRoute(req: Request, url: URL, deps: RouterDeps, admin: () => Promise<boolean>): Promise<Response> {
+// The ops the FounderOS shim's tools use. A screenshot can show more of the
+// founder's screen than a tool needs, and no FounderOS tool takes one.
+const DRIVER_DENIED_OPS = new Set(['screenshot'])
+const FORBIDDEN = { error: 'forbidden' }
+
+async function autopilotRoute(
+  req: Request,
+  url: URL,
+  deps: RouterDeps,
+  admin: () => Promise<boolean>,
+  driver: () => Promise<boolean>,
+): Promise<Response> {
   const ap = deps.autopilot()
   const p = url.pathname
 
@@ -206,10 +228,15 @@ async function autopilotRoute(req: Request, url: URL, deps: RouterDeps, admin: (
     return deps.autopilotSocket(req)
   }
 
-  if (!(await admin())) return json({ error: 'unauthorized' }, 401)
+  // Admin is checked first, so a deploy that set both secrets to one value
+  // never narrows the admin bearer.
+  const isAdmin = await admin()
+  const isDriver = !isAdmin && (await driver())
+  if (!isAdmin && !isDriver) return json({ error: 'unauthorized' }, 401)
 
   const inst = /^\/installs\/([^/]+)\/autopilot(\/code)?$/.exec(p)
   if (inst) {
+    if (!isAdmin) return json({ error: 'unauthorized' }, 401)
     const [, id, code] = inst
     if (!INSTALL_ID_RE.test(id) || !(await deps.exists(id))) return json({ error: 'not_found' }, 404)
     if (code && req.method === 'POST') {
@@ -235,10 +262,12 @@ async function autopilotRoute(req: Request, url: URL, deps: RouterDeps, admin: (
   // Autopilot-only customers: no InstallDO, no registry row, no Discord.
   if (p === '/autopilot/sessions') {
     if (req.method === 'GET') {
-      const r = await ap.customerView(url.searchParams.get('customer') ?? '')
+      const customer = url.searchParams.get('customer') ?? ''
+      if (isDriver && !FOS_CUSTOMER_RE.test(customer)) return json(FORBIDDEN, 403)
+      const r = await ap.customerView(customer)
       return json(r.body, r.status)
     }
-    if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405)
+    if (req.method !== 'POST') return json({ error: isDriver ? 'unauthorized' : 'method_not_allowed' }, isDriver ? 401 : 405)
     let raw: unknown
     try {
       raw = await readJson(req)
@@ -246,15 +275,33 @@ async function autopilotRoute(req: Request, url: URL, deps: RouterDeps, admin: (
       return json({ error: 'invalid JSON body' }, 400)
     }
     const b = (raw ?? {}) as Record<string, unknown>
+    if (isDriver) {
+      // No default runbook and no name clean-up for the driver: the customer
+      // must already be in its final form and the runbook named outright.
+      if (typeof b.customer !== 'string' || !FOS_CUSTOMER_RE.test(b.customer)) return json(FORBIDDEN, 403)
+      if (typeof b.runbook !== 'string' || !DRIVER_RUNBOOKS.includes(b.runbook)) return json(FORBIDDEN, 403)
+    }
     const rb = b.runbook ?? 'google-places'
     if (typeof rb !== 'string') return json({ error: 'runbook must be a string' }, 400)
-    const r = await ap.createCustomerCode(b.customer, rb)
+    const r = await ap.createCustomerCode(b.customer, rb, b.extra_hosts)
     return json(r.body, r.status)
   }
 
+  // "Every other route" includes ones that do not exist: the driver bearer
+  // learns nothing about the route table either.
+  const noRoute = () => (isDriver ? json({ error: 'unauthorized' }, 401) : json({ error: 'not_found' }, 404))
   const m = /^\/autopilot\/([^/]+)(\/cmd(?:\/([^/]+))?|\/secret)?$/.exec(p)
-  if (!m || !SESSION_RE.test(m[1])) return json({ error: 'not_found' }, 404)
+  if (!m || !SESSION_RE.test(m[1])) return noRoute()
   const [, session, sub, cid] = m
+  const known =
+    (!sub && req.method === 'DELETE') ||
+    (sub === '/cmd' && req.method === 'POST') ||
+    (!!sub?.startsWith('/cmd/') && req.method === 'GET' && !!cid && CMD_ID_RE.test(cid)) ||
+    (sub === '/secret' && req.method === 'POST')
+  if (!known) return noRoute()
+  // Same answer as a session that does not exist, so the driver bearer cannot
+  // tell which other sessions are live.
+  if (isDriver && !(await ap.driverOwnsSession(session))) return json({ error: 'no such session' }, 404)
 
   if (!sub && req.method === 'DELETE') {
     const r = await ap.end(session, 'ended by the driver')
@@ -269,12 +316,12 @@ async function autopilotRoute(req: Request, url: URL, deps: RouterDeps, admin: (
     }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return json({ error: 'want a RelayCommand object' }, 400)
     const { wait_ms, ...cmd } = raw as Record<string, unknown>
+    if (isDriver && DRIVER_DENIED_OPS.has(cmd.op as string)) return json(FORBIDDEN, 403)
     const r = await ap.forward(session, cmd, waitParam(wait_ms))
     return json(r.body, r.status)
   }
   if (sub?.startsWith('/cmd/') && req.method === 'GET') {
-    if (!cid || !CMD_ID_RE.test(cid)) return json({ error: 'not_found' }, 404)
-    const r = await ap.poll(session, cid, waitParam(url.searchParams.get('wait_ms')))
+    const r = await ap.poll(session, cid as string, waitParam(url.searchParams.get('wait_ms')))
     return json(r.body, r.status)
   }
   if (sub === '/secret' && req.method === 'POST') {
@@ -291,5 +338,5 @@ async function autopilotRoute(req: Request, url: URL, deps: RouterDeps, admin: (
     // Raw body so the caller can pipe it straight into the vault writer.
     return new Response(s.value, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } })
   }
-  return json({ error: 'not_found' }, 404)
+  return noRoute()
 }
