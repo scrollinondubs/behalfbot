@@ -78,6 +78,50 @@ class Cleaning(unittest.TestCase):
                          (5, 5, 1, 6))
 
 
+class PipelineCleaning(unittest.TestCase):
+    def test_stages_parse_in_order_and_blank_means_an_event_list(self) -> None:
+        self.assertEqual(crm.clean_stages(" Researching, drafted\nsent ,"), ["researching", "drafted", "sent"])
+        self.assertIsNone(crm.clean_stages(""))
+        self.assertIsNone(crm.clean_list({"name": "Picnic"})["stages"])
+        for bad in ("a, a", "ok, <b>", ",".join(f"s{i}" for i in range(crm.MAX_STAGES + 1))):
+            with self.subTest(bad), self.assertRaises(crm.CrmError):
+                crm.clean_stages(bad)
+
+    def test_domain_is_normalised_from_a_url_or_an_address(self) -> None:
+        for raw in ("https://www.Example.com/about?x=1", "EXAMPLE.com", "ana@example.com", "www.example.com."):
+            with self.subTest(raw):
+                self.assertEqual(crm.norm_domain(raw), "example.com")
+        self.assertIsNone(crm.norm_domain("  "))
+        for bad in ("localhost", "not a domain", "http://", "a..b"):
+            with self.subTest(bad), self.assertRaises(crm.CrmError):
+                crm.norm_domain(bad)
+
+    def test_stage_must_be_on_the_list(self) -> None:
+        stages = list(crm.DEFAULT_STAGES)
+        self.assertEqual(crm.clean_stage("Sent", stages), "sent")
+        self.assertEqual(crm.clean_stage("", stages), "researching")
+        with self.assertRaises(crm.CrmError):
+            crm.clean_stage("negotiating", stages)
+        with self.assertRaises(crm.CrmError):
+            crm.clean_stage("sent", None)
+
+    def test_target_fields_and_partial(self) -> None:
+        stages = list(crm.DEFAULT_STAGES)
+        got = crm.clean_target({"stage": "drafted", "owner": "Jax", "next_step_on": "2026-12-01"}, stages)
+        self.assertEqual((got["stage"], got["owner"], got["next_step_on"]), ("drafted", "jax", date(2026, 12, 1)))
+        self.assertEqual(crm.clean_target({"next_step": "Call"}, stages, partial=True), {"next_step": "Call"})
+        for bad in ({"owner": "two words"}, {"next_step_on": "Thursday"}, {"stage": "won-ish"}):
+            with self.subTest(bad), self.assertRaises(crm.CrmError):
+                crm.clean_target(bad, stages)
+
+    def test_address_and_stage_summary(self) -> None:
+        self.assertEqual(crm.norm_address(" Ana@Example.COM "), "ana@example.com")
+        for bad in ("ana", "ana@", "a@b@example.com", "ana@localhost"):
+            with self.subTest(bad), self.assertRaises(crm.CrmError):
+                crm.norm_address(bad)
+        got = crm.summarize_stages([{"stage": "sent"}, {"stage": "sent"}, {"stage": "gone"}], ["drafted", "sent"])
+        self.assertEqual(got, {"counts": {"drafted": 0, "sent": 2}, "other": 1, "total": 3})
+
 class FakeError(Exception):
     def __init__(self, sqlstate: str) -> None:
         super().__init__(f"sqlstate {sqlstate}")
@@ -211,6 +255,8 @@ class MemoryStore(crm.Store):
         self.c: dict[int, dict] = {}
         self.l: dict[int, dict] = {}
         self.m: dict[tuple[int, int], dict] = {}
+        self.o: dict[int, dict] = {}
+        self.t: dict[int, dict] = {}
         self.ids = itertools.count(1)
 
     def contacts(self, q="", limit=1000, offset=0):
@@ -222,7 +268,10 @@ class MemoryStore(crm.Store):
         return len(self.contacts(q, limit=len(self.c)))
 
     def contact(self, contact_id):
-        return self.c.get(contact_id)
+        c = self.c.get(contact_id)
+        if c is None:
+            return None
+        return {"org_id": None, **c, "org_name": (self.o.get(c.get("org_id")) or {}).get("name")}
 
     def add_contact(self, fields):
         cid = next(self.ids)
@@ -270,9 +319,59 @@ class MemoryStore(crm.Store):
         return self.l.pop(list_id, None) is not None
 
     def members(self, list_id):
-        return sorted(({"contact_id": cid, **{k: self.c[cid].get(k) for k in ("name", "email", "phone", "whatsapp")},
-                        **m} for (lid, cid), m in self.m.items() if lid == list_id),
-                      key=lambda r: r["name"].lower())
+        rows = [{"contact_id": cid, **{k: self.c[cid].get(k) for k in ("name", "email", "phone", "whatsapp")},
+                 **m} for (lid, cid), m in self.m.items() if lid == list_id]
+        for mid, t in self.t.items():
+            if t["list_id"] != list_id:
+                continue
+            c = self.c.get(t["contact_id"]) or {}
+            o = self.o.get(t["org_id"]) or {}
+            rows.append({**t, "member_id": mid, "name": c.get("name"), "email": c.get("email"),
+                         "org_name": o.get("name"), "org_domain": o.get("domain")})
+        return sorted(rows, key=lambda r: (r.get("org_name") or r["name"]).lower())
+
+    def orgs(self, q="", limit=1000):
+        return sorted(self.o.values(), key=lambda o: o["name"].lower())[:limit]
+
+    def org(self, org_id):
+        return self.o.get(org_id)
+
+    def add_org(self, fields):
+        for o in self.o.values():
+            if fields.get("domain") and o.get("domain") == fields["domain"]:
+                return o["id"]
+        oid = next(self.ids)
+        self.o[oid] = {"id": oid, **fields}
+        return oid
+
+    def set_contact_org(self, contact_id, org_id):
+        if contact_id not in self.c:
+            return False
+        self.c[contact_id]["org_id"] = org_id
+        return True
+
+    def add_target(self, list_id, org_id, contact_id, fields, raw_source=None):
+        for t in self.t.values():
+            if t["list_id"] == list_id and ((org_id and t["org_id"] == org_id)
+                                            or (contact_id and t["contact_id"] == contact_id)):
+                return None
+        mid = next(self.ids)
+        self.t[mid] = {"list_id": list_id, "org_id": org_id, "contact_id": contact_id, **fields}
+        return mid
+
+    def update_target(self, list_id, member_id, fields):
+        t = self.t.get(member_id)
+        if not t or t["list_id"] != list_id:
+            return False
+        t.update(fields)
+        return True
+
+    def remove_target(self, list_id, member_id):
+        t = self.t.get(member_id)
+        if not t or t["list_id"] != list_id:
+            return False
+        del self.t[member_id]
+        return True
 
     def add_member(self, list_id, contact_id, fields=None, raw_source=None):
         if (list_id, contact_id) in self.m:
@@ -478,6 +577,85 @@ class Tab(TabBase):
                 self.assertNotIn("<img src=x", text)
 
 
+@unittest.skipUnless(HAVE_FASTAPI, "needs fastapi and httpx")
+class PipelineTab(TabBase):
+    def pipeline(self) -> int:
+        r = self.post("/crm/lists", {"name": "Bizdev", "stages": ", ".join(crm.DEFAULT_STAGES)})
+        return int(r.headers["location"].rsplit("/", 1)[1])
+
+    def test_pipeline_shows_stage_counts_and_takes_an_org_only_target(self) -> None:
+        lid = self.pipeline()
+        r = self.post(f"/crm/lists/{lid}/targets", {"org_name": "Example Hub", "org_domain": "https://www.example.org/",
+                                                    "stage": "researching", "owner": "jax"})
+        self.assertEqual(r.status_code, 303)
+        page = self.client.get(f"/crm/lists/{lid}").text
+        self.assertIn("Example Hub", page)
+        self.assertIn("example.org", page)
+        self.assertIn("no contact yet", page)
+        self.assertIn('<div class="stat-num">1</div><div class="stat-label">researching</div>', page)
+        self.assertNotIn("Heads yes + maybe", page)
+        self.assertIn("pipeline", self.client.get("/crm/lists").text)
+
+    def test_target_edits_check_the_stage_and_attach_a_contact(self) -> None:
+        lid = self.pipeline()
+        cid = self.store.add_contact(crm.clean_contact({"name": "Ana", "email": "ana@example.org"}))
+        self.post(f"/crm/lists/{lid}/targets", {"org_name": "Example Org", "org_domain": "example.org"})
+        mid = next(iter(self.store.t))
+        r = self.post(f"/crm/lists/{lid}/targets/{mid}", {"stage": "sent", "contact_id": str(cid),
+                                                          "next_step": "Follow-up 2", "next_step_on": "2026-12-03",
+                                                          "back_stage": "sent"})
+        self.assertEqual((r.status_code, r.headers["location"]), (303, f"/crm/lists/{lid}?stage=sent#t{mid}"))
+        t = self.store.t[mid]
+        self.assertEqual((t["stage"], t["contact_id"], t["next_step_on"]), ("sent", cid, date(2026, 12, 3)))
+        bad = self.post(f"/crm/lists/{lid}/targets/{mid}", {"stage": "negotiating"})
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("stage must be one of", bad.text)
+        self.assertEqual(self.store.t[mid]["stage"], "sent")
+        self.assertIn("Ana", self.client.get(f"/crm/lists/{lid}?stage=sent").text)
+        self.assertNotIn("Example Org", self.client.get(f"/crm/lists/{lid}?stage=lost").text.split("Add a target")[0])
+
+    def test_same_org_twice_and_an_empty_target_are_refused(self) -> None:
+        lid = self.pipeline()
+        oid = self.store.add_org(crm.clean_org({"name": "Example Org", "domain": "example.org"}))
+        self.assertEqual(self.post(f"/crm/lists/{lid}/targets", {"org_id": str(oid)}).status_code, 303)
+        again = self.post(f"/crm/lists/{lid}/targets", {"org_name": "Same Org", "org_domain": "EXAMPLE.org"})
+        self.assertEqual(again.status_code, 400)
+        self.assertIn("already on this list", again.text)
+        self.assertEqual(self.post(f"/crm/lists/{lid}/targets", {}).status_code, 400)
+
+    def test_targets_only_go_on_a_pipeline(self) -> None:
+        lid = int(self.post("/crm/lists", {"name": "Dinner"}).headers["location"].rsplit("/", 1)[1])
+        r = self.post(f"/crm/lists/{lid}/targets", {"org_name": "Example Org"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("event list", r.text)
+
+    def test_event_lists_render_as_before(self) -> None:
+        lid = int(self.post("/crm/lists", {"name": "Dinner"}).headers["location"].rsplit("/", 1)[1])
+        cid = self.store.add_contact(crm.clean_contact({"name": "Bo"}))
+        self.store.add_member(lid, cid, crm.clean_member({"status": "yes", "headcount": "2"}))
+        page = self.client.get(f"/crm/lists/{lid}").text
+        self.assertIn("Heads yes + maybe", page)
+        self.assertIn(f'id="m{cid}"', page)
+        self.assertNotIn("Add a target", page)
+
+    def test_contact_links_to_an_org_and_text_is_escaped(self) -> None:
+        cid = self.store.add_contact(crm.clean_contact({"name": "Ana"}))
+        oid = self.store.add_org(crm.clean_org({"name": "<script>x</script>", "domain": "example.org"}))
+        self.assertEqual(self.post(f"/crm/contacts/{cid}/org", {"org_id": str(oid)}).status_code, 303)
+        self.assertEqual(self.store.c[cid]["org_id"], oid)
+        self.assertNotIn("<script>x", self.client.get(f"/crm/contacts/{cid}").text)
+        self.assertEqual(self.post(f"/crm/contacts/{cid}/org", {"org_id": "999"}).status_code, 400)
+        self.assertEqual(self.post(f"/crm/contacts/{cid}/org", {"org_id": ""}).status_code, 303)
+        self.assertIsNone(self.store.c[cid]["org_id"])
+
+    def test_pipeline_posts_need_our_origin(self) -> None:
+        lid = self.pipeline()
+        for path in (f"/crm/lists/{lid}/targets", f"/crm/lists/{lid}/targets/1", f"/crm/lists/{lid}/targets/1/remove",
+                     "/crm/contacts/1/org"):
+            with self.subTest(path):
+                got = self.client.post(path, data={}, headers={"origin": "https://evil.example"})
+                self.assertEqual(got.status_code, 403)
+
 @unittest.skipUnless(HAVE_FASTAPI and HAVE_MULTIPART, "needs fastapi, httpx and python-multipart")
 class Import(TabBase):
     """Upload a contacts export, preview the dry run, confirm, through the tab."""
@@ -673,9 +851,9 @@ class Postgres(TabBase):
         from chassis.db.connection import connect
         from chassis.db.migrate import apply_migrations
         with connect(dsn=PG_DSN) as conn:
-            conn.execute("DROP TABLE IF EXISTS crm_memberships, crm_lists, crm_contacts")
+            conn.execute("DROP TABLE IF EXISTS crm_suppressions, crm_memberships, crm_lists, crm_contacts, crm_orgs")
             if conn.execute("SELECT to_regclass('chassis_schema_migrations')").fetchone()[0]:
-                conn.execute("DELETE FROM chassis_schema_migrations WHERE name = '003_crm.sql'")
+                conn.execute("DELETE FROM chassis_schema_migrations WHERE name IN ('003_crm.sql', '004_crm_pipeline.sql')")
             conn.commit()
             cls.applied = apply_migrations(conn)
 
@@ -738,6 +916,119 @@ class Postgres(TabBase):
         self.assertIn("2026-06-01", self.client.get("/crm/lists").text)
         self.assertEqual(self.post(f"/crm/contacts/{cid}/delete", {}).status_code, 303)
         self.assertEqual(self.post(f"/crm/lists/{lid}/delete", {}).status_code, 303)
+
+    def test_pipeline_store_round_trip_and_constraints(self) -> None:
+        s = self.store
+        lid = s.add_list(crm.clean_list({"name": "Bizdev", "stages": ",".join(crm.DEFAULT_STAGES)}))
+        self.assertEqual(s.get_list(lid)["stages"], list(crm.DEFAULT_STAGES))
+        oid = s.add_org(crm.clean_org({"name": "Example Org", "domain": "www.example.org"}))
+        self.assertEqual(s.add_org(crm.clean_org({"name": "Dupe", "domain": "example.org"})), oid)
+        mid = s.add_target(lid, oid, None, crm.clean_target({"owner": "jax"}, crm.DEFAULT_STAGES))
+        self.assertIsNotNone(mid)
+        self.assertIsNone(s.add_target(lid, oid, None, crm.clean_target({}, crm.DEFAULT_STAGES)))
+        row = s.members(lid)[0]
+        self.assertEqual((row["member_id"], row["contact_id"], row["org_name"], row["stage"]),
+                         (mid, None, "Example Org", "researching"))
+        cid = s.add_contact(crm.clean_contact({"name": "Ana", "email": "ana@example.org"}))
+        self.assertTrue(s.set_contact_org(cid, oid))
+        self.assertEqual(s.contact(cid)["org_name"], "Example Org")
+        self.assertTrue(s.update_target(lid, mid, {"stage": "sent", "contact_id": cid,
+                                                   "next_step_on": date(2026, 12, 3)}))
+        self.assertEqual(s.member(mid)["contact_id"], cid)
+        self.assertEqual(s.memberships_of(cid)[0]["stage"], "sent")
+        with self.assertRaises(crm.CrmError):
+            s.add_target(lid, None, None, {})
+        with self.assertRaises(crm.CrmError):  # crm_memberships_who: a target needs an org or a contact
+            s._run(lambda cur: cur.execute(
+                "UPDATE crm_memberships SET org_id = NULL, contact_id = NULL WHERE id = %s", (mid,)))
+        self.assertFalse(s.update_target(lid + 999, mid, {"stage": "lost"}))
+        self.assertTrue(s.remove_target(lid, mid))
+        self.assertTrue(s.delete_list(lid))
+        self.assertTrue(s.delete_contact(cid))
+
+    def test_suppression_blocks_by_address_and_by_domain(self) -> None:
+        s = self.store
+        self.assertTrue(s.suppress("opt_out", address="Ana@Example.org"))
+        self.assertFalse(s.suppress("opt_out", address="ana@example.org"))
+        self.assertEqual(s.suppressed("ANA@example.org")["reason"], "opt_out")
+        self.assertIsNone(s.suppressed("bo@example.org"))
+        self.assertTrue(s.suppress("complaint", domain="https://www.blocked.example/"))
+        self.assertEqual(s.suppressed("anyone@blocked.example")["domain"], "blocked.example")
+        with self.assertRaises(crm.CrmError):
+            s.suppress("because", address="x@example.org")
+        with self.assertRaises(crm.CrmError):
+            s.suppress("manual")
+        self.assertEqual(len(s.suppressions()), 2)
+
+    def test_004_runs_twice_on_its_own(self) -> None:
+        from chassis.db.connection import connect
+        from chassis.db.migrate import MIGRATIONS_DIR
+        sql = (MIGRATIONS_DIR / "004_crm_pipeline.sql").read_text()
+        with connect(dsn=PG_DSN) as conn:
+            conn.execute(sql)
+            conn.execute(sql)
+            conn.commit()
+            n = conn.execute("SELECT count(*) FROM pg_constraint WHERE conname = 'crm_memberships_who'").fetchone()[0]
+        self.assertEqual(n, 1)
+
+
+@unittest.skipUnless(PG_DSN, "set CHASSIS_TEST_PG_DSN to a throwaway database")
+class FreshDatabase(unittest.TestCase):
+    """Every migration on an empty database, and 004 over 003 data already in use.
+    Each test makes its own database next to CHASSIS_TEST_PG_DSN and removes it."""
+
+    def setUp(self) -> None:
+        import secrets
+        from chassis.db.connection import connect
+        self.name = f"crm_fresh_{secrets.token_hex(4)}"
+        with connect(dsn=PG_DSN) as admin:
+            admin.autocommit = True
+            admin.execute(f"CREATE DATABASE {self.name}")
+        self.dsn = f"{PG_DSN.rsplit('/', 1)[0]}/{self.name}"
+
+        def cleanup() -> None:
+            with connect(dsn=PG_DSN) as admin:
+                admin.autocommit = True
+                admin.execute(f"DROP DATABASE IF EXISTS {self.name} WITH (FORCE)")
+        self.addCleanup(cleanup)
+
+    def store(self) -> crm.Store:
+        from chassis.db.connection import connect
+        return crm.Store(lambda: connect(dsn=self.dsn, dict_rows=True))
+
+    def test_every_migration_applies_on_an_empty_database_then_reruns_as_a_no_op(self) -> None:
+        from chassis.db.connection import connect
+        from chassis.db.migrate import apply_migrations
+        with connect(dsn=self.dsn) as conn:
+            ran = apply_migrations(conn)
+            self.assertIn("004_crm_pipeline.sql", ran)
+            self.assertEqual(apply_migrations(conn), [])
+            tables = {r[0] for r in conn.execute(
+                "SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'crm_%'").fetchall()}
+        self.assertEqual(tables, {"crm_contacts", "crm_lists", "crm_memberships", "crm_orgs", "crm_suppressions"})
+        self.store().check()
+
+    def test_004_keeps_existing_event_lists(self) -> None:
+        import shutil
+        from chassis.db.connection import connect
+        from chassis.db.migrate import MIGRATIONS_DIR, apply_migrations
+        with tempfile.TemporaryDirectory() as tmp:
+            for f in MIGRATIONS_DIR.glob("00[123]_*.sql"):
+                shutil.copy(f, tmp)
+            with connect(dsn=self.dsn) as conn:
+                self.assertEqual(apply_migrations(conn, Path(tmp)),
+                                 ["001_pacman_queue.sql", "002_contacts.sql", "003_crm.sql"])
+        with connect(dsn=self.dsn) as conn:
+            cid = conn.execute("INSERT INTO crm_contacts (name) VALUES ('Ana') RETURNING id").fetchone()[0]
+            lid = conn.execute("INSERT INTO crm_lists (name) VALUES ('Dinner') RETURNING id").fetchone()[0]
+            conn.execute("INSERT INTO crm_memberships (list_id, contact_id, status, headcount) "
+                         "VALUES (%s, %s, 'yes', 2)", (lid, cid))
+            conn.commit()
+            self.assertEqual(apply_migrations(conn), ["004_crm_pipeline.sql"])
+        store = self.store()
+        self.assertIsNone(store.get_list(lid)["stages"])
+        m = store.members(lid)[0]
+        self.assertEqual((m["name"], m["status"], m["headcount"], m["org_id"]), ("Ana", "yes", 2, None))
 
 
 if __name__ == "__main__":

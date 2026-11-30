@@ -1,3 +1,4 @@
 <label>Name<input name="name" required maxlength="200" value="{{ form.name or '' }}"></label>
 <label>Date<input name="event_date" type="date" value="{{ form.event_date or '' }}"></label>
 <label class="crm-wide">Notes<textarea name="notes" rows="2" maxlength="4000">{{ form.notes or '' }}</textarea></label>
+<label class="crm-wide">Pipeline stages <span class="muted small">(blank for an event list; for a pipeline, e.g. {{ default_stages }})</span><input name="stages" maxlength="900" value="{{ form.stages or '' }}"></label>
