@@ -130,11 +130,24 @@ last follow-up dates, notes, and the raw line an importer read it from.
   contact from the form below it. Removing someone or deleting the list
   keeps the contact.
 
+A list with **stages** is a pipeline (set them on the list form, comma
+separated, in board order; blank keeps it an event list). Its page shows
+counts per stage (click one to filter) and one row per **target**: an
+organisation, a contact, or both, with the stage, an owner, a next step and
+its due date editable in place. Add a target by picking an organisation or
+naming a new one with its domain; the contact is optional and can be attached
+later. Organisations are deduplicated on their domain (lowercase, no `www`).
+A contact's page links them to an organisation.
+
 State changes are POST with the same origin check as TripWires. Mounted on
 every install.
 
 Data lives in the chassis Postgres, tables `crm_contacts`, `crm_lists` and
-`crm_memberships` (`chassis/db/migrations/003_crm.sql`). The dashboard runs on
+`crm_memberships` (`chassis/db/migrations/003_crm.sql`), plus `crm_orgs` and
+`crm_suppressions` (`004_crm_pipeline.sql`). `crm_suppressions` is the
+do-not-contact list (an address, or a whole domain, with a reason) that
+outreach tools check before they draft anything; `Store.suppress` and
+`Store.suppressed` read and write it. The dashboard runs on
 the host, so it needs a DSN that reaches Postgres from the host, through the
 same variables `chassis/db/connection.py` reads: `CHASSIS_PG_DSN`, then
 `BEHALFBOT_PG_DSN`, then `JAX_PG_DSN`. Inside the container the host is
@@ -158,6 +171,27 @@ cleaning the tab uses. An importer passes the source line as
 skips a contact already on the list, but `add_contact` always inserts, so an
 importer that runs more than once must match existing contacts itself (by
 email, phone or name) before adding new ones.
+
+To seed the CRM from exports the person already has (LinkedIn, Google,
+iCloud, Outlook, Facebook, Instagram), use `chassis/scripts/crm_import.py`:
+dry run by default, `--apply` to write, matching done as above. The optional
+onboarding offer, the export path per platform and the Autopilot runbooks
+that drive them are in `chassis/skills/crm-contact-import.md`.
+
+The same importer sits behind the small **Import** control next to the
+contact count on `/crm`. Upload one `.csv`, `.vcf` or `.json` export (up to
+10 MB; a `.zip` is refused, unzip it and pick the contacts file). The tab
+detects the format, runs the dry run and shows how many contacts are new,
+already there and would be enriched (empty email or phone filled, new notes
+lines appended, nothing replaced), already there with nothing new, and
+skipped, with a few of the new names. **Confirm import** applies it and
+returns to Contacts with a one-line result. The upload is kept server-side
+between the two steps, never re-sent by the browser: one file per preview,
+mode 0600, in a private directory under the system temp dir, named by a
+random token. Confirm or Cancel deletes it, and anything older than 15
+minutes is swept on the next upload. Uploads need `python-multipart` on the
+dashboard host (in `chassis/dashboard/requirements.txt`); without it the
+Import control explains what to install and the rest of the tab works.
 
 Like TripWires, `chassis/dashboard/core/crm.py` exposes
 `build_router(render, store)` for an install with its own dashboard app.
@@ -196,11 +230,27 @@ Common fields: `label`, `tz` (the timezone the vendor bills in), `anchor_day`
 (the day the billing period renews), `cap` (alert when the projection passes
 it), `note`.
 
-Alerts post through `chassis/scripts/discord-post.sh` (needs
+Alerts post through `chassis/scripts/alert-post.sh` (needs
 `DISCORD_BOT_TOKEN`) to `_settings.alert_channel_id`, falling back to
-`SPEND_ALERT_CHANNEL_ID`. `_settings.dashboard_url` (or `DASHBOARD_URL`) adds a
+`SPEND_ALERT_CHANNEL_ID`. With `CHASSIS_ALERT_TRANSPORT=matrix` or `both` they
+go to the Matrix alerts room instead or as well. `_settings.dashboard_url` (or `DASHBOARD_URL`) adds a
 link to the service's page. With no channel the alert is logged and retried
 next run. `DRY_RUN=1` prints alerts instead of posting them.
+
+**Reading the All chart.**
+
+- The box beside each usage-billed service leaves it out of the stacked
+  chart and the combined baseline line. The tiles, chip amounts and tables
+  still count it. The choice rides in `?hide=a,b` and is kept per browser in
+  localStorage (`projections-hidden`); "Show all" clears it. Clicking the
+  name still opens that service on its own.
+- Outlier clip: the y-axis tops out at 3x the 90th-percentile day (nearest
+  rank, over days with any visible spend), and never below the baseline line.
+  A day above that is drawn at the cap, its largest segment shrunk and marked
+  with a break, and its real total is printed on top. With fewer than ten
+  days of spend the 90th percentile is the tallest day, so nothing clips.
+- A service with `"fetch": "receipts"` (prepaid top-ups) is drawn hatched:
+  each bar is a top-up booked on the day it was paid, not that day's usage.
 
 ## Adding a custom tab
 

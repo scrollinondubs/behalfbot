@@ -561,8 +561,10 @@ export function reportBody(outcome) {
   return { ...body, error: `${outcome.error}: ${detail.check}: ${detail.message}\n--- model output (first ${detail.excerpt.length} chars) ---\n${detail.excerpt}` }
 }
 
-function runClaude({ args, input, env, cwd, timeoutMs, spawnImpl, claudeBin }) {
+// `signal` is optional: aborting it kills claude and rejects with `aborted`.
+export function runClaude({ args, input, env, cwd, timeoutMs, spawnImpl, claudeBin, signal }) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new SessionError(499, 'aborted', 'the session was stopped'))
     const child = spawnImpl(claudeBin, args, { env, cwd, stdio: ['pipe', 'pipe', 'pipe'] })
     // A child that dies early closes stdin; the close handler reports that.
     child.stdin?.on('error', () => {})
@@ -570,12 +572,22 @@ function runClaude({ args, input, env, cwd, timeoutMs, spawnImpl, claudeBin }) {
     let stdout = ''
     let stderr = ''
     let settled = false
+    const onAbort = () => {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // best-effort
+      }
+      finish(() => reject(new SessionError(499, 'aborted', 'the session was stopped')))
+    }
     const finish = fn => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
       fn()
     }
+    signal?.addEventListener('abort', onAbort, { once: true })
     const timer = setTimeout(() => {
       try {
         child.kill('SIGKILL')

@@ -6,8 +6,21 @@
     <button class="btn" type="submit">Search</button>
     {% if q %}<a class="btn subtle" href="{{ prefix }}">Clear</a>{% endif %}
   </form>
+  {% if imported %}
+  <p class="crm-done" role="status">Imported from {{ imported.label }}: {{ imported.new }} added, {{ imported.enriched }} enriched, {{ imported.unchanged }} unchanged, {{ imported.skipped }} skipped.</p>
+  {% endif %}
+  <div class="crm-countline">
+    <span class="muted small">{% if total %}{{ "{:,}".format(total) }} contact{{ "" if total == 1 else "s" }}{% if q %} matching "{{ q }}"{% endif %}{% if pages > 1 %}, showing {{ "{:,}".format(first) }}-{{ "{:,}".format(last) }} of {{ "{:,}".format(total) }}{% endif %}{% elif q %}No contacts match "{{ q }}".{% else %}No contacts yet. Add one below or import a file.{% endif %}</span>
+    <details class="crm-import">
+      <summary>Import</summary>
+      <form method="post" action="{{ prefix }}/import" enctype="multipart/form-data">
+        <input type="file" name="file" accept=".csv,.vcf,.json" required aria-label="Contacts export file">
+        <button class="btn small-btn" type="submit">Preview</button>
+        <span class="muted small">LinkedIn Connections.csv, Google or Outlook CSV, vCard, Facebook / Instagram JSON. Up to {{ max_mb }} MB, no .zip. Nothing is written until you confirm.</span>
+      </form>
+    </details>
+  </div>
   {% if contacts %}
-  <p class="muted small">{{ contacts|length }} contact{{ "" if contacts|length == 1 else "s" }}{% if q %} matching "{{ q }}"{% endif %}</p>
   <table class="status-table crm-table">
     <thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>WhatsApp</th><th>Lists</th></tr></thead>
     <tbody>
@@ -22,8 +35,13 @@
     {% endfor %}
     </tbody>
   </table>
-  {% else %}
-  <p class="muted">{% if q %}No contacts match "{{ q }}".{% else %}No contacts yet. Add one below.{% endif %}</p>
+  {% if pages > 1 %}
+  <nav class="crm-pager" aria-label="Contact pages">
+    {% if prev_url %}<a class="btn subtle" href="{{ prev_url }}" rel="prev">Prev</a>{% endif %}
+    <span class="muted small">Page {{ page }} of {{ pages }}</span>
+    {% if next_url %}<a class="btn subtle" href="{{ next_url }}" rel="next">Next</a>{% endif %}
+  </nav>
+  {% endif %}
   {% endif %}
 </section>
 

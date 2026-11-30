@@ -13,6 +13,8 @@ on:
       - 'chassis/scripts/reconcile-mcp-config.py'
       - 'chassis/scripts/gmail-attachment.py'
       - 'chassis/scripts/discord-control-listener.py'
+      - 'chassis/scripts/matrix-control-listener.py'
+      - 'chassis/scripts/matrix-post.py'
       - 'chassis/scripts/memory-integrity.py'
       - 'chassis/scripts/memory-index-build.py'
       - 'chassis/scripts/_memory_store.py'
@@ -21,6 +23,7 @@ on:
       - 'chassis/scripts/_spend.py'
       - 'chassis/scripts/gather-spend-snapshots.py'
       - 'chassis/scripts/_tripwires.py'
+      - 'chassis/scripts/_realestate.py'
       - 'chassis/scripts/_crm.py'
       - 'chassis/db/**'
       - 'chassis/scripts/tripwire.py'
@@ -50,6 +53,8 @@ on:
       - 'chassis/scripts/reconcile-mcp-config.py'
       - 'chassis/scripts/gmail-attachment.py'
       - 'chassis/scripts/discord-control-listener.py'
+      - 'chassis/scripts/matrix-control-listener.py'
+      - 'chassis/scripts/matrix-post.py'
       - 'chassis/scripts/memory-integrity.py'
       - 'chassis/scripts/memory-index-build.py'
       - 'chassis/scripts/_memory_store.py'
@@ -58,6 +63,7 @@ on:
       - 'chassis/scripts/_spend.py'
       - 'chassis/scripts/gather-spend-snapshots.py'
       - 'chassis/scripts/_tripwires.py'
+      - 'chassis/scripts/_realestate.py'
       - 'chassis/scripts/_crm.py'
       - 'chassis/db/**'
       - 'chassis/scripts/tripwire.py'
@@ -94,6 +100,32 @@ jobs:
       # mcp is pinned to the same version as requirements.txt so the e2e
       # server test exercises what the image ships. fastapi, jinja2 and httpx
       # cover the dashboard tests (chassis/dashboard/requirements.txt is the
-      # host-side install; httpx is only for TestClient).
-      - run: pip install pytest pyyaml mcp==1.28.1 fastapi jinja2 httpx
+      # host-side install; httpx is only for TestClient). python-multipart
+      # backs the CRM import upload; mcp happens to pull it in too, but the
+      # dashboard tests should not depend on that.
+      - run: pip install pytest pyyaml mcp==1.28.1 fastapi jinja2 httpx 'python-multipart>=0.0.31,<1'
       - run: python3 -m pytest chassis/second_brain/tests/ chassis/scripts/tests/ -v
+
+  # The CRM migrations against a real Postgres: 004 applied on an empty
+  # database, over 003 data, and twice in a row. The pytest job above has no
+  # database, so these classes skip there.
+  crm-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: crmtest
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pytest fastapi jinja2 httpx 'python-multipart>=0.0.31,<1' 'psycopg[binary]>=3.2,<4'
+      - run: python3 -m pytest chassis/scripts/tests/test_crm.py -v
+        env:
+          CHASSIS_TEST_PG_DSN: postgresql://postgres:ci-only@localhost:5432/crmtest

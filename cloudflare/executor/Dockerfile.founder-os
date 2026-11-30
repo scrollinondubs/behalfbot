@@ -10,6 +10,10 @@
 # API base URL (src/index.ts FounderOSContainer). Ledger access is only
 # through the per-session, per-founder token in each request.
 #
+# Autopilot sessions (founder-os/autopilot.mjs) use the relay's driver bearer.
+# It is NOT an env var here: the Worker sends it with each such session and
+# the shim holds it in memory. Do not add it as ENV or as a container env var.
+#
 # Build: deploy.sh (gated on Sean).
 
 FROM node:22-bookworm-slim

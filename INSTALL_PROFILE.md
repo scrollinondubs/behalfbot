@@ -85,7 +85,7 @@ For V1 case studies we hand-author the artifacts directly from an interview. Onc
 |---|---|---|
 | `admin` | yes | rescheduling, travel, event research, email drafting |
 | `briefing` | yes | daily digest |
-| `crm` | `<yes/no>` | `<second-brain>` CRM integration |
+| `crm` | `<yes/no>` | `<second-brain>` CRM integration. Once the CRM tab works, offer the optional contact import (`chassis/skills/crm-contact-import.md`) |
 | `outreach` | `<yes/no>` | `<scope>` |
 | `dating` | `<yes/no>` | requires explicit opt-in + Android emulator |
 | `bfl` | `<yes/no>` | Body for Life pipeline; confirm installer is doing BFL |
@@ -100,10 +100,11 @@ Plugins from `behalfbot-plugins` are offered from `python3 chassis/scripts/plugi
 
 | Field | Value |
 |---|---|
-| `second_brain_backend` | `<notion \| siyuan \| obsidian>` |
+| `second_brain_backend` | `<notion \| siyuan \| obsidian \| joplin>` |
 | `workspace_or_notebook` | `<installer's workspace id or notebook path>` |
 | `organization_pattern` | `<PARA \| flat \| other>` |
 | `databases` | TBD on install day - at minimum: primary notes area + memory page |
+| `joplin_api_source` | Joplin only: `<desktop app \| terminal client>`. Joplin has no cloud API, so the Data API runs on the install host. Desktop needs the app open with the Web Clipper service on; the headless terminal client (`joplin server start`) has no search index, so pick `second_brain.mode: adapter` for it |
 
 ---
 

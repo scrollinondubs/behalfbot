@@ -12,12 +12,27 @@
 // This process has no database or GitHub credential in its env. The only
 // secret is BEHALFBOT_ANTHROPIC_API_KEY, and claude's child env is an
 // allowlist that carries that key and nothing else of value.
+//
+// Autopilot sessions (autopilot.mjs) also need the relay driver bearer. The
+// Worker sends it as the authorization header on that one /session request, so it is in this
+// process's memory while the session runs and never in the env, a file or
+// /status.
 
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
 import { SessionError, executeSession, prepareSession } from './session.mjs'
+import { executeAutopilotSession, isAutopilotSkill, prepareAutopilotSession } from './autopilot.mjs'
 
 const MAX_BODY_BYTES = 256 * 1024
+
+export const RELAY_SECRET_HEADER = 'authorization'
+export const RELAY_URL_HEADER = 'x-autopilot-relay-url'
+
+function relayFrom(req) {
+  const one = v => (typeof v === 'string' && v ? v : null)
+  const bearer = /^Bearer (.+)$/.exec(one(req.headers[RELAY_SECRET_HEADER]) ?? '')
+  return { url: one(req.headers[RELAY_URL_HEADER]), secret: bearer ? bearer[1] : null }
+}
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -42,6 +57,7 @@ export function createFounderOsServer(deps) {
   let inFlight = null // { startedAt, sessionId, skill }
   let lastSession = null // { startedAt, endedAt, sessionId, skill, status, error, writes }
   let lastDone = Promise.resolve()
+  let current = null // the in-flight session, for stop()
 
   const server = createServer(async (req, res) => {
     const respond = (status, body) => {
@@ -70,7 +86,9 @@ export function createFounderOsServer(deps) {
         if (inFlight) throw new SessionError(409, 'session_in_flight')
         inFlight = { startedAt: new Date().toISOString(), sessionId: null, skill: body?.skill ?? null }
         try {
-          session = await prepareSession(body, deps)
+          session = isAutopilotSkill(body?.skill)
+            ? await prepareAutopilotSession(body, relayFrom(req), deps)
+            : await prepareSession(body, deps)
         } catch (err) {
           inFlight = null
           throw err
@@ -84,7 +102,10 @@ export function createFounderOsServer(deps) {
       boundFounderId = session.req.founderId
       inFlight.sessionId = session.sessionId
       const startedAt = inFlight.startedAt
-      lastDone = executeSession(session, deps).then(outcome => {
+      current = session
+      const run = session.kind === 'autopilot' ? executeAutopilotSession : executeSession
+      lastDone = run(session, deps).then(outcome => {
+        current = null
         lastSession = {
           startedAt,
           endedAt: new Date().toISOString(),
@@ -105,11 +126,19 @@ export function createFounderOsServer(deps) {
     respond(404, { error: 'not_found' })
   })
 
-  return { server, settled: () => lastDone }
+  // Stops an Autopilot session in flight so it can release the founder's
+  // browser and report failed before the process goes. Coach sessions have
+  // nothing to release and run to their own end.
+  const stop = () => {
+    current?.abort?.abort()
+    return lastDone
+  }
+
+  return { server, settled: () => lastDone, stop }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { server } = createFounderOsServer({
+  const { server, stop } = createFounderOsServer({
     workRoot: process.env.FOUNDER_OS_WORK_ROOT || '/tmp/founder-os-work',
     apiBase: process.env.FOUNDER_OS_VCL_API_BASE,
     apiKey: process.env.BEHALFBOT_ANTHROPIC_API_KEY,
@@ -122,7 +151,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   process.on('SIGTERM', () => {
     console.log(JSON.stringify({ event: 'sigterm' }))
     server.close()
-    setTimeout(() => process.exit(0), 2000).unref()
+    // Up to 8 s for an Autopilot session to end its relay session and post
+    // failed; the platform's own kill follows soon after SIGTERM.
+    const exit = () => process.exit(0)
+    Promise.resolve(stop()).then(exit, exit)
+    setTimeout(exit, 8000).unref()
   })
   server.listen(8080, () => console.log(JSON.stringify({ event: 'listening', port: 8080 })))
 }
