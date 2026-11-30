@@ -121,7 +121,7 @@ Handle each source by its status. There are exactly three cases:
 Two rules that hold in every case:
 
 - **Never invent a cause for an empty result.** Do not write "quiet day
-  because Sean was travelling", "nothing shipped - focus was elsewhere", or
+  because the operator was travelling", "nothing shipped - focus was elsewhere", or
   any other explanation you reasoned your way to. You may state a cause only
   when another source in the same payload establishes it - a calendar-derived
   custom metric, a postmortem excerpt that says it outright. Absent that,
