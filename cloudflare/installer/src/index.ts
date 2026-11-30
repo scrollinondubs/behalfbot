@@ -141,12 +141,13 @@ export class AutopilotDO extends DurableObject<Env> implements AutopilotApi {
         else await ctx.storage.setAlarm(at)
       },
       getAlarm: () => ctx.storage.getAlarm(),
-      accept: (ws, sessionId) => {
+      accept: (ws, sessionId, conn, at) => {
         ctx.acceptWebSocket(ws as WebSocket, [sessionId])
-        ;(ws as WebSocket).serializeAttachment({ session_id: sessionId })
+        ;(ws as WebSocket).serializeAttachment({ session_id: sessionId, conn, at })
       },
       sockets: (sessionId) => ctx.getWebSockets(sessionId),
-      attachment: (ws) => ((ws as WebSocket).deserializeAttachment() as { session_id: string } | null) ?? null,
+      attachment: (ws) => ((ws as WebSocket).deserializeAttachment() as { session_id: string; conn?: string; at?: number } | null) ?? null,
+      lastPing: (ws) => ctx.getWebSocketAutoResponseTimestamp(ws as WebSocket)?.getTime() ?? null,
       // Only install owners reach here; the core keeps customer lines itself.
       journal: async (installId, line) => {
         await env.INSTALL_DO.get(env.INSTALL_DO.idFromName(installId)).autopilotNote(line)
@@ -179,8 +180,11 @@ export class AutopilotDO extends DurableObject<Env> implements AutopilotApi {
   createCode(installId: string, runbookId: string): Promise<Out> {
     return this.core.createCode(installId, runbookId, this.env.AUTOPILOT_DEV_RUNBOOKS === '1')
   }
-  createCustomerCode(customer: unknown, runbookId: string): Promise<Out> {
-    return this.core.createCustomerCode(customer, runbookId, this.env.AUTOPILOT_DEV_RUNBOOKS === '1')
+  createCustomerCode(customer: unknown, runbookId: string, extraHosts?: unknown): Promise<Out> {
+    return this.core.createCustomerCode(customer, runbookId, this.env.AUTOPILOT_DEV_RUNBOOKS === '1', extraHosts)
+  }
+  driverOwnsSession(sessionId: string): boolean {
+    return this.core.driverOwnsSession(sessionId)
   }
   customerView(customer: string): Out {
     return this.core.customerView(customer)

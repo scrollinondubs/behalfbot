@@ -147,6 +147,15 @@ export function createLedgerClient({ baseUrl, token, fetchImpl = globalThis.fetc
 
     postSessionResult: args => call('POST', '/session/result', args),
 
+    // Autopilot sessions (autopilot.mjs). trackingSecret is the one call that
+    // carries a key the founder's browser handed over; only shim code calls
+    // it, and VCL never echoes the value back.
+    trackingStatus: args => call('POST', '/tracking-setup/status', args),
+    trackingSecret: args => call('POST', '/tracking-setup/secret', args),
+    trackingResult: args => call('POST', '/tracking-setup/result', args),
+    funnelReachEmail: args => call('POST', '/funnel/posts/reach-email', args),
+    funnelPostHistory: args => call('POST', '/funnel/posts/history', args),
+
     // This session's skill, whole SKILL.md: { base_sha, name, text }. VCL
     // picks it from the token's session, never from the request.
     contentSkill: ({ signal } = {}) => call('GET', '/content/skill', undefined, { signal }),

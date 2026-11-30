@@ -159,6 +159,27 @@ skips a contact already on the list, but `add_contact` always inserts, so an
 importer that runs more than once must match existing contacts itself (by
 email, phone or name) before adding new ones.
 
+To seed the CRM from exports the person already has (LinkedIn, Google,
+iCloud, Outlook, Facebook, Instagram), use `chassis/scripts/crm_import.py`:
+dry run by default, `--apply` to write, matching done as above. The optional
+onboarding offer, the export path per platform and the Autopilot runbooks
+that drive them are in `chassis/skills/crm-contact-import.md`.
+
+The same importer sits behind the small **Import** control next to the
+contact count on `/crm`. Upload one `.csv`, `.vcf` or `.json` export (up to
+10 MB; a `.zip` is refused, unzip it and pick the contacts file). The tab
+detects the format, runs the dry run and shows how many contacts are new,
+already there and would be enriched (empty email or phone filled, new notes
+lines appended, nothing replaced), already there with nothing new, and
+skipped, with a few of the new names. **Confirm import** applies it and
+returns to Contacts with a one-line result. The upload is kept server-side
+between the two steps, never re-sent by the browser: one file per preview,
+mode 0600, in a private directory under the system temp dir, named by a
+random token. Confirm or Cancel deletes it, and anything older than 15
+minutes is swept on the next upload. Uploads need `python-multipart` on the
+dashboard host (in `chassis/dashboard/requirements.txt`); without it the
+Import control explains what to install and the rest of the tab works.
+
 Like TripWires, `chassis/dashboard/core/crm.py` exposes
 `build_router(render, store)` for an install with its own dashboard app.
 `render(request, template, context, status_code)` gets one of the
@@ -196,11 +217,27 @@ Common fields: `label`, `tz` (the timezone the vendor bills in), `anchor_day`
 (the day the billing period renews), `cap` (alert when the projection passes
 it), `note`.
 
-Alerts post through `chassis/scripts/discord-post.sh` (needs
+Alerts post through `chassis/scripts/alert-post.sh` (needs
 `DISCORD_BOT_TOKEN`) to `_settings.alert_channel_id`, falling back to
-`SPEND_ALERT_CHANNEL_ID`. `_settings.dashboard_url` (or `DASHBOARD_URL`) adds a
+`SPEND_ALERT_CHANNEL_ID`. With `CHASSIS_ALERT_TRANSPORT=matrix` or `both` they
+go to the Matrix alerts room instead or as well. `_settings.dashboard_url` (or `DASHBOARD_URL`) adds a
 link to the service's page. With no channel the alert is logged and retried
 next run. `DRY_RUN=1` prints alerts instead of posting them.
+
+**Reading the All chart.**
+
+- The box beside each usage-billed service leaves it out of the stacked
+  chart and the combined baseline line. The tiles, chip amounts and tables
+  still count it. The choice rides in `?hide=a,b` and is kept per browser in
+  localStorage (`projections-hidden`); "Show all" clears it. Clicking the
+  name still opens that service on its own.
+- Outlier clip: the y-axis tops out at 3x the 90th-percentile day (nearest
+  rank, over days with any visible spend), and never below the baseline line.
+  A day above that is drawn at the cap, its largest segment shrunk and marked
+  with a break, and its real total is printed on top. With fewer than ten
+  days of spend the 90th percentile is the tallest day, so nothing clips.
+- A service with `"fetch": "receipts"` (prepaid top-ups) is drawn hatched:
+  each bar is a top-up booked on the day it was paid, not that day's usage.
 
 ## Adding a custom tab
 

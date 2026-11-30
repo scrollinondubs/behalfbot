@@ -33,12 +33,19 @@ export async function startMockVcl() {
   let stageContent = null
   // GET /safari/corpus works the same way: 404 until a test serves something.
   let safariCorpus = null
+  // Autopilot sessions: what each /tracking-setup and /funnel call carried,
+  // per founder, in arrival order. `tracking.fail` makes one route answer an
+  // error: { '/tracking-setup/secret': 500 }.
+  // `tracking.amplitude`, when a test sets { apiKey, secretKey }, is what the
+  // connect proof checks the saved pair against.
+  const tracking = { statuses: [], secrets: [], results: [], reachEmail: [], postHistory: [], fail: {}, amplitude: null }
 
   const state = {
     founders,
     rows,
     requests,
     sessionResults,
+    tracking,
     addFounder({ stage = 1, name = 'Test founder' } = {}) {
       const founder_id = randomUUID()
       founders.set(founder_id, {
@@ -59,9 +66,9 @@ export async function startMockVcl() {
       return row
     },
     // Like VCL, a token is minted for one session and so one skill.
-    mintToken(founder_id, { ttlMs = 15 * 60 * 1000, skill = null } = {}) {
+    mintToken(founder_id, { ttlMs = 15 * 60 * 1000, skill = null, sessionId = randomUUID() } = {}) {
       const token = `tok_${randomUUID().replace(/-/g, '')}`
-      tokens.set(token, { founder_id, session_id: randomUUID(), expires_at: new Date(Date.now() + ttlMs).toISOString(), skill })
+      tokens.set(token, { founder_id, session_id: sessionId, expires_at: new Date(Date.now() + ttlMs).toISOString(), skill })
       return token
     },
     tokenInfo: token => tokens.get(token),
@@ -198,6 +205,39 @@ export async function startMockVcl() {
         }
         if (body.decision === 'pass' && body.stage >= 3) return fail(422, 'ledger_error')
         return insert('gate_decisions', { stage: body.stage, gate_id: body.gate_id, decision: body.decision, decided_by: body.decided_by, sean_signoff: false, evidence: body.evidence, rationale: body.rationale })
+      }
+
+      if (m === 'POST' && Object.hasOwn(tracking.fail, p)) return fail(tracking.fail[p], 'forced_failure')
+      if (m === 'POST' && p === '/tracking-setup/status') {
+        if (!['pairing', 'running', 'human_step', 'done', 'failed'].includes(body.status)) return fail(400, 'bad_request')
+        tracking.statuses.push({ founder_id: fid, ...body })
+        return send(200, { ok: true })
+      }
+      if (m === 'POST' && p === '/tracking-setup/secret') {
+        if (!['amplitude_api_key', 'amplitude_secret_key'].includes(body.item) || typeof body.value !== 'string' || !body.value) return fail(400, 'bad_request')
+        tracking.secrets.push({ founder_id: fid, item: body.item, value: body.value })
+        // Once both items are held VCL runs its Amplitude connect proof, and
+        // says whether the pair worked. Never echoes a value.
+        const latest = item => tracking.secrets.findLast(s => s.founder_id === fid && s.item === item)?.value
+        const api = latest('amplitude_api_key')
+        const secret = latest('amplitude_secret_key')
+        const connected = !!api && !!secret &&
+          (tracking.amplitude === null || (api === tracking.amplitude.apiKey && secret === tracking.amplitude.secretKey))
+        return send(200, { ok: true, item: body.item, connected })
+      }
+      if (m === 'POST' && p === '/tracking-setup/result') {
+        tracking.results.push({ founder_id: fid, ...body })
+        return send(200, { ok: true })
+      }
+      if (m === 'POST' && p === '/funnel/posts/reach-email') {
+        if (!Array.isArray(body.rows)) return fail(400, 'bad_request')
+        tracking.reachEmail.push({ founder_id: fid, rows: body.rows })
+        return send(200, { ok: true, updated: body.rows.length })
+      }
+      if (m === 'POST' && p === '/funnel/posts/history') {
+        if (!Array.isArray(body.rows) || body.rows.length === 0 || body.rows.length > 100) return fail(400, 'bad_request')
+        tracking.postHistory.push({ founder_id: fid, rows: body.rows })
+        return send(200, { matched: 1, created: body.rows.length - 1, unmatched: [] })
       }
 
       if (m === 'POST' && p === '/session/result') {

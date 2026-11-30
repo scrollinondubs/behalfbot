@@ -63,4 +63,7 @@
   //                                    with the Behalfbot-site Vercel app
   //   INSTALLER_ADMIN_SECRET         - bearer for the admin routes and the
   //                                    journal link in escalations
+  //   AUTOPILOT_DRIVER_SECRET        - optional. Bearer of the FounderOS
+  //                                    executor shim: fos-* customers on the
+  //                                    two driver runbooks only (README.md)
 }

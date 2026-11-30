@@ -468,6 +468,31 @@ class StoreConcurrency(Case):
         self.assertIsNotNone(self.store.last_run())
 
 
+
+def _curl_stub(tmp: Path) -> tuple[dict, Path]:
+    """A fake `curl` on PATH so the real alert-post.sh -> discord-post.sh chain
+    runs end to end. It records the target URL and the payload_json file
+    (deleted by discord-post.sh on exit, so it is copied at call time)."""
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    rec = tmp / "curl.rec"
+    (bindir / "curl").write_text(
+        "#!/bin/bash\n"
+        "for a in \"$@\"; do\n"
+        "  case \"$a\" in\n"
+        "    payload_json=\\<*) cat \"${a#payload_json=<}\" > \"%s.payload\" ;;\n"
+        "    https://*) printf '%%s' \"$a\" > \"%s.url\" ;;\n"
+        "  esac\n"
+        "done\n"
+        "echo '{\"id\": \"1\"}'\n" % (rec, rec)
+    )
+    (bindir / "curl").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CHASSIS_ALERT", "CHASSIS_MATRIX"))}
+    env.update({"PATH": "%s:%s" % (bindir, os.environ.get("PATH", "/usr/bin:/bin")),
+                "CHASSIS_HOME": str(tmp), "CUSTOMER_HOME": str(tmp), "DISCORD_BOT_TOKEN": "fake-token"})
+    return env, rec
+
+
 class Notification(unittest.TestCase):
     def stub(self, tmp: Path) -> tuple[Path, Path]:
         out = tmp / "out"
@@ -486,6 +511,17 @@ class Notification(unittest.TestCase):
     def test_failure_is_reported(self) -> None:
         with mock.patch.dict(os.environ, {"CHASSIS_ALERT_CMD": "/usr/bin/false", "TRIPWIRE_CHANNEL_ID": ""}):
             self.assertFalse(tw.send_notification("x"))
+
+    def test_channel_override_reaches_that_discord_channel_by_default(self) -> None:
+        """TRIPWIRE_CHANNEL_ID now goes through alert-post.sh. With
+        CHASSIS_ALERT_TRANSPORT unset the same channel and text must arrive."""
+        with tempfile.TemporaryDirectory() as d:
+            env, rec = _curl_stub(Path(d))
+            env["TRIPWIRE_CHANNEL_ID"] = "123456"
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertTrue(tw.send_notification("TripWire fired: shop"))
+            self.assertEqual(Path(f"{rec}.url").read_text(), "https://discord.com/api/v10/channels/123456/messages")
+            self.assertEqual(json.loads(Path(f"{rec}.payload").read_text())["content"], "TripWire fired: shop")
 
     def test_channel_override_needs_a_token_and_a_real_id(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -671,6 +707,37 @@ class Tab(unittest.TestCase):
         got = self.client.get("/tripwires").text
         self.assertIn("cannot be read", got)
         self.assertNotIn("Nothing is being watched", got)
+
+    def test_rows_carry_their_type_and_the_filter_counts_each(self) -> None:
+        self.add(name="Tix")
+        self.add(name="Gone", check="text_disappears")
+        self.add(name="Up", check="http_status", text=None, status="200")
+        tw.add_flight(self.store, origin="JFK", destination="LAX", date_str="2099-12-15")
+        tw.add_stay(self.store, where="Downtown Austin", country="us", checkin="2099-01-04", checkout="2099-01-06")
+        tw.add_item(self.store, query="mini pc", target_price=500)
+        tw.add_realestate(self.store, name="Land", why="w", zones_path="data/zones.geojson",
+                          listings_path="state/listings.json", every="1h", expires="365d", message="m",
+                          criteria={"id_property": "zone_id", "rules": [
+                              {"key": "max_drive", "label": "Max drive", "property": "drive_min", "op": "<=",
+                               "value": 75, "group": "limit"}], "weights": []})
+        got = self.client.get("/tripwires").text
+        for kind, n in (("flights", 1), ("stays", 1), ("land", 1), ("items", 1), ("websites", 3)):
+            self.assertEqual(got.count(f'<tr data-kind="{kind}">'), n, kind)
+            self.assertRegex(got, rf'<button type="button" class="tw-filter" data-kind="{kind}" '
+                                  rf'aria-pressed="true" title="[A-Za-z]+" aria-label="[A-Za-z]+ \({n}\)">')
+        self.assertIn('title="Accommodations"', got)
+        self.assertIn('title="Items" aria-label="Items (1)">\U0001f4e6 1</button>', got)
+        self.assertIn("No tripwires match the filters", got)
+
+    def test_filter_counts_include_archived_rows_only_when_shown(self) -> None:
+        tid = self.add()
+        tw.cancel(self.store, tid)
+        tw.archive(self.store, tid)
+        self.add(name="Live")
+        self.assertIn('aria-label="Websites (1)"', self.client.get("/tripwires").text)
+        shown = self.client.get("/tripwires?archived=1").text
+        self.assertIn('aria-label="Websites (2)"', shown)
+        self.assertEqual(shown.count('<tr data-kind="websites">'), 2)
 
     def test_router_mounts_in_another_app_with_its_own_renderer_and_store(self) -> None:
         from fastapi import FastAPI

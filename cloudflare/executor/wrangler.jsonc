@@ -72,7 +72,10 @@
   "vars": {
     // Tenant-scoped ledger API, docs/founder-os-ledger-api.md. Built in
     // vibecodelisboa#508.
-    "FOUNDER_OS_VCL_API_BASE": "https://vibecodelisboa.com/api/founder-os/v1/ledger"
+    "FOUNDER_OS_VCL_API_BASE": "https://vibecodelisboa.com/api/founder-os/v1/ledger",
+    // Browser autopilot relay (cloudflare/installer). FounderOS Autopilot
+    // sessions open their relay sessions here with AUTOPILOT_DRIVER_SECRET.
+    "AUTOPILOT_RELAY_URL": "https://behalfbot-installer.sean-8a1.workers.dev"
   },
   "observability": {
     "enabled": true
@@ -90,4 +93,10 @@
   //                                   FounderOS sessions (#215). Only
   //                                   BEHALFBOT_ANTHROPIC_API_KEY reaches
   //                                   the FounderOS container.
+  //   AUTOPILOT_DRIVER_SECRET       - the relay's driver bearer, the same
+  //                                   value as behalfbot-installer's secret
+  //                                   of that name. Sent to the FounderOS
+  //                                   container per Autopilot session, never
+  //                                   set in any container env and never
+  //                                   near the Asks container.
 }

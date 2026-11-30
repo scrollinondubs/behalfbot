@@ -66,7 +66,7 @@ VCL unable to serve the skill). Once it answers 202, the outcome arrives only th
 |---|---|
 | Minted by | VCL, when the dashboard starts a session. Never by the executor. |
 | Bound to | exactly one `founder_id` and one `session_id` |
-| Lifetime | 15 minutes from mint. The executor's own session cap is 10 minutes, so a live session never outlives its token. |
+| Lifetime | 15 minutes from mint. The executor's own session cap is 10 minutes, so a live session never outlives its token. Autopilot sessions run longer and need 75 minutes or more (see "Autopilot sessions"). |
 | Format | opaque to the executor. A random 32-byte value stored hashed in VCL, or a signed token, is VCL's call. The executor never parses it. |
 | Revocation | VCL may revoke it after `POST /session/result`, and should. |
 | Scope | only the endpoints in this document. It is not a student login session and must not work on any other VCL route. |
@@ -268,6 +268,77 @@ A `404` (a VCL without the route), any other error, a timeout or a payload of
 the wrong shape skips all of this. The session runs as it did before the
 route existed. Each session logs one `founder_os_safari` line with the counts
 or the skip reason.
+
+### Autopilot sessions: tracking setup and post reach
+
+Used only by the two Autopilot skills, `setup-tracking` and
+`read-substack-stats` (README "Autopilot sessions"). Same token, same tenant
+rules: the venture is the one the token's session was minted for, and no
+request names it.
+
+| Method and path | Body | Effect |
+|---|---|---|
+| `POST /tracking-setup/status` | `{ status: 'pairing' \| 'running' \| 'human_step' \| 'done' \| 'failed', pair_code?, step?, message? }` | Updates the venture's `fos_tracking_setups` row; the UI polls it |
+| `POST /tracking-setup/secret` | `{ item: 'amplitude_api_key' \| 'amplitude_secret_key', value }` | Held encrypted until both arrive. Then it runs the existing Amplitude connect path (region detect + event-list proof) and stores it in `fos_funnel_connections`. It never echoes the value back. |
+| `POST /tracking-setup/result` | `{ gtm_container_id?, amplitude_region?, events?: { engaged: string[], actions: string[], purchase: string[] }, notes? }` | Saves the GTM id on the venture and the event mapping in `FunnelEvents` |
+| `POST /funnel/posts/reach-email` | `{ rows: [{ campaign, opens }] }` | Sets `reach_email` on `fos_funnel_posts` (a typed value still wins) |
+| `POST /funnel/posts/history` | `{ rows: [{ campaign, title, published_at?, views?, opens?, sent?, clicks? }] }` | The blog's own numbers for its past posts: sets `substack_views`, `substack_opens`, `substack_sent`, `substack_clicks` and `history_source = 'substack'` on `fos_funnel_posts`. Idempotent by `(project_id, campaign)`; a post with no FounderOS row gets one |
+
+Any 2xx is success. The executor reads one field from one response:
+`POST /tracking-setup/secret` answers `{ "connected": true }` once both keys
+are held and the Amplitude connect proof passed with them, and
+`{ "connected": false }` (or no field) otherwise. Until it has seen
+`connected: true` on the latest secret post, the executor will not type the
+saved API key into Google Tag Manager for the model, and the founder pastes
+it by hand instead. The proof is what tells a correctly filed API key from a
+secret key the model filed under the wrong name.
+
+What the executor sends, and when:
+
+- **`status`.** Shim code sends `pairing` with `pair_code` (`XXX-XXX`, and
+  again with a new code if the founder has not paired when the first is about
+  to lapse), `running` once the extension connects, `human_step` with the
+  text the founder sees in the side panel as `message`, `running` when they
+  press Done, and one final `done` (with the model's closing summary as
+  `message`, at most 500 chars) or `failed` (with a code as `message`:
+  `pair_timeout`, `timeout`, `claude_failed`, `incomplete`, `aborted`,
+  `relay_failed`, `relay_refused`, `relay_unreachable`). The model's
+  `report_progress` tool sends `running` with `step` (a short name, at most
+  80 chars) and `message` (at most 300). A failed status post is logged and
+  does not end the session.
+- **`secret`.** Only shim code sends it, straight after it takes the value
+  from the relay. `value` is 8 to 512 characters with no whitespace. If VCL
+  answers non-2xx the model is told the save failed and the value is not
+  kept for typing.
+- **`result`.** At least one field. `gtm_container_id` matches
+  `^GTM-[A-Z0-9]{4,12}$`, `amplitude_region` is `us` or `eu` (lower case),
+  each event list holds at most 20 names of at most 100 chars, `notes` is at
+  most 2000 chars. The model may send it more than once; the session counts
+  as done after the first for `setup-tracking`.
+- **`reach-email`.** 1 to 200 rows; `campaign` is the post's slug as the
+  model read it (at most 200 chars), `opens` a whole number.
+- **`history`.** 1 to 100 rows a call; the model calls again for more.
+  `campaign` is the post's slug (at most 200 chars), `title` at most 300,
+  `published_at` an ISO timestamp when the model read a date. `views`,
+  `opens`, `sent` and `clicks` are whole numbers, each sent only when the
+  page showed it: a number that was not read is left out, never sent as 0,
+  and VCL keeps the value it had. The answer's counts and `unmatched` list go
+  back to the model as text, as they do for `reach-email`.
+- **`POST /session/result`** still closes the session, with `writes: []` and
+  the summary as `reply`.
+
+**Token lifetime.** These sessions call the ledger for up to an hour after
+the 202 (15 minutes to pair, 45 to work), so VCL mints their token for 75
+minutes or more. The 15-minute default would lapse while the founder is
+still signing in.
+
+**Session request.** `POST /founder-os/sessions` for these skills is
+`{ founder_id, skill, session_token, project_id, site_host, blog_host?,
+blog_kind?, message? }`: `project_id` 1 to 60 of `a-z 0-9 -`, hosts bare
+hostnames (`site_host` required for `setup-tracking`). `stage`,
+`artifact_refs` and `focus` are ignored. Extra synchronous refusals:
+`400 bad_request` for a bad `project_id` or host, and
+`503 autopilot_not_configured` when the Worker has no relay bearer.
 
 ### Session result
 

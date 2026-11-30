@@ -23,6 +23,9 @@ export interface InstallerSecrets {
   ANTHROPIC_API_KEY: string
   INSTALLER_SITE_SECRET: string
   INSTALLER_ADMIN_SECRET: string
+  // Bearer of the FounderOS executor shim. Scoped in router.ts to fos-*
+  // customers and DRIVER_RUNBOOKS; unset means no driver bearer exists.
+  AUTOPILOT_DRIVER_SECRET?: string
 }
 
 // Handlers return this instead of throwing so results cross the DO RPC
