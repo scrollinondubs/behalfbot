@@ -89,7 +89,7 @@ the service's `extra_hosts`.
 | `CHASSIS_MATRIX_OPS_ROOM` | alerts | Room id for `ops`. Falls back to the alerts room, then the DM room |
 | `CHASSIS_MATRIX_DM_ROOM` | both | Room id for `dm`, and the default control room |
 | `CHASSIS_MATRIX_CONTROL` | kill switch | `1` to start the Matrix listener |
-| `CHASSIS_MATRIX_PRINCIPAL` | kill switch | The operator's full Matrix user id |
+| `CHASSIS_MATRIX_PRINCIPAL` | kill switch, principal-policy hook | The operator's full Matrix user id |
 | `CHASSIS_MATRIX_CONTROL_ROOMS` | kill switch | Optional room ids to watch instead of the DM room |
 | `CHASSIS_MATRIX_CONTROL_POLL_SECONDS` | kill switch | Default 15 |
 
