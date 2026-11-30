@@ -1,5 +1,6 @@
 {% extends "crm_layout.html" %}
 {% block crm %}
+<style>.crm-stats .stat-label { overflow-wrap: anywhere; font-size: 0.8em; }</style>
 <p><a class="muted small" href="{{ prefix }}/lists">&larr; All lists</a></p>
 <section class="panel">
   <h2>{{ list.name }} <small>pipeline · {{ summary.total }} target{{ "" if summary.total == 1 else "s" }}</small></h2>
