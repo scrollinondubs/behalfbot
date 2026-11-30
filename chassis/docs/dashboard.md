@@ -130,11 +130,24 @@ last follow-up dates, notes, and the raw line an importer read it from.
   contact from the form below it. Removing someone or deleting the list
   keeps the contact.
 
+A list with **stages** is a pipeline (set them on the list form, comma
+separated, in board order; blank keeps it an event list). Its page shows
+counts per stage (click one to filter) and one row per **target**: an
+organisation, a contact, or both, with the stage, an owner, a next step and
+its due date editable in place. Add a target by picking an organisation or
+naming a new one with its domain; the contact is optional and can be attached
+later. Organisations are deduplicated on their domain (lowercase, no `www`).
+A contact's page links them to an organisation.
+
 State changes are POST with the same origin check as TripWires. Mounted on
 every install.
 
 Data lives in the chassis Postgres, tables `crm_contacts`, `crm_lists` and
-`crm_memberships` (`chassis/db/migrations/003_crm.sql`). The dashboard runs on
+`crm_memberships` (`chassis/db/migrations/003_crm.sql`), plus `crm_orgs` and
+`crm_suppressions` (`004_crm_pipeline.sql`). `crm_suppressions` is the
+do-not-contact list (an address, or a whole domain, with a reason) that
+outreach tools check before they draft anything; `Store.suppress` and
+`Store.suppressed` read and write it. The dashboard runs on
 the host, so it needs a DSN that reaches Postgres from the host, through the
 same variables `chassis/db/connection.py` reads: `CHASSIS_PG_DSN`, then
 `BEHALFBOT_PG_DSN`, then `JAX_PG_DSN`. Inside the container the host is
