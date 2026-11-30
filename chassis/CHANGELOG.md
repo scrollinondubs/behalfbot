@@ -18,6 +18,10 @@ Semver:
 
 ## Unreleased
 
+## v0.7.0 - 2026-11-30
+
+Plugins pin moves to behalfbot-plugins v0.7.21, which adds `sdr-outreach` (needs chassis 0.7.0 and `004_crm_pipeline.sql`).
+
 - **Matrix kill switch went deaf on conduwuit/continuwuity homeservers.** On first sight of a room the listener saved the backward page's `start`, which those servers return as an i64-max sentinel that a forward page never moves past, so `halt` and `resume` from Matrix were never seen (new-jaxity#756, 2026-11-19). It now saves the newest event's position (`end`) and pages forward once, skipping whatever comes back, which also covers Synapse. Covered by a regression test that fails against the old code. **Existing installs:** a listener already armed on one of these servers keeps the bad cursor; delete `state/matrix-control-listener-cursor.json` and restart the container.
 
 ### Added
