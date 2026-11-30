@@ -501,11 +501,11 @@ populate_discord_access() {
 }
 
 print_matrix_steps() {
-    # Matrix is an opt-in chat surface (claude-plugins/matrix-channel). Its
+    # Matrix is the default chat surface (claude-plugins/matrix-channel). Its
     # token lives in the plugin's own state dir, written by /matrix:configure,
     # so nothing is rendered here; this only prints the steps when the
-    # surfaces block names matrix. Comments are stripped first because the
-    # shipped template lists matrix in a comment.
+    # surfaces block names matrix. Comments are stripped first so an install
+    # that switched to discord and kept the template's comments is not matched.
     local config_src
     config_src="$(first_existing "$CUSTOMER_HOME/chassis.config.yaml" "$CHASSIS_HOME/chassis.config.yaml")"
     [[ -n "$config_src" ]] || return 0
@@ -523,9 +523,11 @@ print_matrix_steps() {
     log "     /matrix:configure MATRIX_HOMESERVER_URL=<https://...> MATRIX_BOT_USER_ID=<@bot:server> MATRIX_ACCESS_TOKEN=<from password manager>"
     log "     /matrix:access add <@you:server>"
     log "  4. Keep the bot's rooms unencrypted - the plugin skips E2EE events."
-    log "  5. Re-render the restart script with CLAUDE_CHANNELS exported, space-separated:"
-    log "     CLAUDE_CHANNELS=\"plugin:discord@claude-plugins-official plugin:matrix@behalfbot\" \\"
+    log "  5. The restart script listens on plugin:matrix@behalfbot when surfaces.primary is matrix."
+    log "     To run Discord beside it, re-render with CLAUDE_CHANNELS exported, space-separated:"
+    log "     CLAUDE_CHANNELS=\"plugin:matrix@behalfbot plugin:discord@claude-plugins-official\" \\"
     log "       bash chassis/scripts/bootstrap-customer-scripts.sh"
+    log "  6. Alerts and the kill switch: chassis/docs/matrix-transport.md (CHASSIS_ALERT_TRANSPORT=matrix)."
     log "  Full guide: docs/SELF_INSTALL.md, \"Matrix as a chat surface\"."
 }
 

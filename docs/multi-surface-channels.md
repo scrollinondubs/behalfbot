@@ -63,12 +63,13 @@ fi
 
 ## Matrix
 
-`matrix` is a valid `surfaces.primary` / `.secondary` value, but only for the
-conversation: it is the Claude Code channel plugin in
-`claude-plugins/matrix-channel/` (setup in `docs/SELF_INSTALL.md`, "Matrix as
-a chat surface"). There is no `post-to-matrix.sh`, so the fan-out `case`
-above has no Matrix branch, and a Matrix-primary install still needs a
-Discord, Telegram or Slack target for `briefings` and `ops`.
+`matrix` is the default `surfaces.primary`. The conversation runs on the
+Claude Code channel plugin in `claude-plugins/matrix-channel/` (setup in
+`docs/SELF_INSTALL.md`, "Matrix as a chat surface"). Alerts go to Matrix
+through `chassis/scripts/alert-post.sh` with `CHASSIS_ALERT_TRANSPORT=matrix`
+(`chassis/docs/matrix-transport.md`). The `post-to-*` fan-out above has no
+Matrix branch yet, so a Matrix-primary install still needs a Discord,
+Telegram or Slack target for `briefings`.
 
 ## Telegram supergroup-topics
 

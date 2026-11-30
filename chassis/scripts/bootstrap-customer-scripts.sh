@@ -37,9 +37,11 @@
 #   BOT_NAME            required - logical bot name (jax, asimov, ozzy)
 #   TMUX_SESSION_NAME   default: ${BOT_NAME}-discord
 #   INSTANCE_NAME       default: BOT_NAME (capitalised)
-#   CLAUDE_CHANNELS     default: plugin:discord@claude-plugins-official
-#                       space-separated for several, e.g. adding
-#                       plugin:matrix@behalfbot
+#   CLAUDE_CHANNELS     default from surfaces.primary in chassis.config.yaml
+#                       ($CUSTOMER_HOME first, then the chassis template):
+#                       matrix -> plugin:matrix@behalfbot, anything else ->
+#                       plugin:discord@claude-plugins-official. Space-separated
+#                       for several channels.
 #   HOMEBREW_PREFIX     default: /opt/homebrew on Apple Silicon, else /usr/local
 #   NODE_BIN_PATH       optional extra node bin dir
 #
@@ -90,7 +92,22 @@ done
 
 TMUX_SESSION_NAME="${TMUX_SESSION_NAME:-${BOT_NAME}-discord}"
 INSTANCE_NAME="${INSTANCE_NAME:-${BOT_NAME}}"
-CLAUDE_CHANNELS="${CLAUDE_CHANNELS:-plugin:discord@claude-plugins-official}"
+# Matrix is the chassis default surface; an install whose own config still
+# says discord (or telegram/slack) keeps the Discord channel it had.
+surfaces_primary() {
+    local cfg
+    for cfg in "$CUSTOMER_HOME/chassis.config.yaml" "$CHASSIS_HOME/chassis.config.yaml"; do
+        [[ -f "$cfg" ]] || continue
+        awk '/^surfaces:/{f=1; next} /^[^[:space:]#]/{f=0} f && /^[[:space:]]+primary:/{sub(/#.*/, ""); sub(/^[[:space:]]+primary:[[:space:]]*/, ""); gsub(/[[:space:]"\047]/, ""); print; exit}' "$cfg"
+        return 0
+    done
+}
+if [[ -z "${CLAUDE_CHANNELS:-}" ]]; then
+    case "$(surfaces_primary)" in
+        matrix) CLAUDE_CHANNELS="plugin:matrix@behalfbot" ;;
+        *)      CLAUDE_CHANNELS="plugin:discord@claude-plugins-official" ;;
+    esac
+fi
 
 # Detect homebrew prefix on macOS; default to /opt/homebrew for Apple Silicon
 # which is the modern reference shape.
