@@ -1,6 +1,9 @@
 """CRM tab: contacts, lists (events) and who is on which list, in the chassis
 Postgres. The data logic lives in chassis/scripts/_crm.py.
 
+A list with stages is a pipeline: its page shows targets (an organisation, a
+contact, or both) by stage, with an owner and a dated next step.
+
 build_router takes the renderer and the store so an install with its own
 dashboard app can mount the same tab; only the default renderer uses tabs.py.
 Without a DSN, or before the migration has run, every page shows what to set
@@ -98,7 +101,7 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
 
     def show(request: Request, template: str, context: dict, status_code: int = 200):
         base = {"active_section": "crm", "prefix": prefix, "statuses": crm.STATUSES,
-                "error": None, "form": {}}
+                "default_stages": ", ".join(crm.DEFAULT_STAGES), "error": None, "form": {}}
         return render(request, template, {**base, **context}, status_code)
 
     def unavailable(request: Request, e: crm.CrmUnavailable):
@@ -191,7 +194,7 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
         contact = db.contact(contact_id) or not_found("contact")
         return show(request, "crm_contact.html", {
             "view": "contact", "contact": contact, "form": form or contact,
-            "memberships": db.memberships_of(contact_id), "error": error}, status_code)
+            "memberships": db.memberships_of(contact_id), "orgs": db.orgs(), "error": error}, status_code)
 
     @router.get("/contacts/{contact_id}")
     @guarded
@@ -208,6 +211,22 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
         except crm.CrmError as e:
             return contact_page(request, contact_id, 400, str(e), {**form, "id": contact_id})
         if not db.update_contact(contact_id, fields):
+            not_found("contact")
+        return go(f"/contacts/{contact_id}")
+
+    @router.post("/contacts/{contact_id}/org")
+    @guarded
+    async def link_org(request: Request, contact_id: int):
+        refuse_foreign(request)
+        form = await _form(request)
+        try:
+            raw = (form.get("org_id") or "").strip()
+            org_id = crm.parse_id(raw, "organisation") if raw else None
+            if org_id is not None and not db.org(org_id):
+                raise crm.CrmError("that organisation no longer exists")
+        except crm.CrmError as e:
+            return contact_page(request, contact_id, 400, str(e))
+        if not db.set_contact_org(contact_id, org_id):
             not_found("contact")
         return go(f"/contacts/{contact_id}")
 
@@ -364,15 +383,34 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
             return lists_page(request, 400, str(e), form)
         return go(f"/lists/{lid}")
 
+    def list_form_of(the_list: dict) -> dict:
+        return {**the_list, "stages": ", ".join(the_list.get("stages") or [])}
+
+    def pipeline_page(request: Request, the_list: dict, status_code: int, error: str | None,
+                      list_form: dict | None):
+        members = db.members(the_list["id"])
+        stages = the_list["stages"]
+        stage = request.query_params.get("stage") or ""
+        stage = stage if stage in stages else ""
+        on_list = {m["contact_id"] for m in members if m["contact_id"]}
+        return show(request, "crm_pipeline.html", {
+            "view": "list", "list": the_list, "list_form": list_form or list_form_of(the_list),
+            "members": [m for m in members if m["stage"] == stage] if stage else members,
+            "stage_filter": stage, "stages": stages, "summary": crm.summarize_stages(members, stages),
+            "orgs": db.orgs(), "candidates": [c for c in db.contacts() if c["id"] not in on_list],
+            "all_contacts": db.contacts(), "error": error}, status_code)
+
     def list_page(request: Request, list_id: int, status_code: int = 200, error: str | None = None,
                   list_form: dict | None = None):
         the_list = db.get_list(list_id) or not_found("list")
+        if the_list.get("stages"):
+            return pipeline_page(request, the_list, status_code, error, list_form)
         members = db.members(list_id)
         status = request.query_params.get("status") or ""
         shown = [m for m in members if m["status"] == status] if status in crm.STATUSES else members
         on_list = {m["contact_id"] for m in members}
         return show(request, "crm_list.html", {
-            "view": "list", "list": the_list, "list_form": list_form or the_list,
+            "view": "list", "list": the_list, "list_form": list_form or list_form_of(the_list),
             "members": shown, "status_filter": status if status in crm.STATUSES else "",
             "summary": crm.summarize(members),
             "candidates": [c for c in db.contacts() if c["id"] not in on_list],
@@ -442,6 +480,66 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
         refuse_foreign(request)
         if not db.remove_member(list_id, contact_id):
             not_found("member")
+        return go(f"/lists/{list_id}")
+
+    # ---- pipeline targets
+
+    @router.post("/lists/{list_id}/targets")
+    @guarded
+    async def add_target(request: Request, list_id: int):
+        refuse_foreign(request)
+        form = await _form(request)
+        try:
+            the_list = db.get_list(list_id) or not_found("list")
+            fields = crm.clean_target(form, the_list.get("stages"))
+            raw_org = (form.get("org_id") or "").strip()
+            if raw_org:
+                org_id = crm.parse_id(raw_org, "organisation")
+                if not db.org(org_id):
+                    raise crm.CrmError("that organisation no longer exists")
+            elif (form.get("org_name") or "").strip():
+                org_id = db.add_org(crm.clean_org({"name": form.get("org_name"), "domain": form.get("org_domain")}))
+            else:
+                org_id = None
+            raw_contact = (form.get("contact_id") or "").strip()
+            contact_id = crm.parse_id(raw_contact, "contact") if raw_contact else None
+            if contact_id is not None and not db.contact(contact_id):
+                raise crm.CrmError("that contact no longer exists")
+            if org_id is None and contact_id is None:
+                raise crm.CrmError("choose an organisation, name a new one, or choose a contact")
+            if db.add_target(list_id, org_id, contact_id, fields) is None:
+                raise crm.CrmError("that organisation or contact is already on this list")
+        except crm.CrmError as e:
+            return list_page(request, list_id, 400, str(e))
+        return go(f"/lists/{list_id}")
+
+    @router.post("/lists/{list_id}/targets/{member_id}")
+    @guarded
+    async def edit_target(request: Request, list_id: int, member_id: int):
+        refuse_foreign(request)
+        form = await _form(request)
+        try:
+            the_list = db.get_list(list_id) or not_found("list")
+            fields = crm.clean_target(form, the_list.get("stages"), partial=True)
+            if "contact_id" in form:
+                raw = (form.get("contact_id") or "").strip()
+                fields["contact_id"] = crm.parse_id(raw, "contact") if raw else None
+                if fields["contact_id"] is not None and not db.contact(fields["contact_id"]):
+                    raise crm.CrmError("that contact no longer exists")
+            if not db.update_target(list_id, member_id, fields):
+                not_found("target")
+        except crm.CrmError as e:
+            return list_page(request, list_id, 400, str(e))
+        back = form.get("back_stage") or ""
+        return go(f"/lists/{list_id}" + (f"?stage={urllib.parse.quote(back)}" if back in (the_list["stages"] or []) else "")
+                  + f"#t{member_id}")
+
+    @router.post("/lists/{list_id}/targets/{member_id}/remove")
+    @guarded
+    def remove_target(request: Request, list_id: int, member_id: int):
+        refuse_foreign(request)
+        if not db.remove_target(list_id, member_id):
+            not_found("target")
         return go(f"/lists/{list_id}")
 
     return router

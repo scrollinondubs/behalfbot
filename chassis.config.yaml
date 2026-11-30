@@ -114,9 +114,20 @@ deployment:
 host_clis: []
 
 surfaces:
-  primary: discord                          # discord | telegram | slack
+  primary: matrix                           # matrix (default) | discord | telegram | slack
+                                            # matrix = the Claude Code channel plugin in
+                                            # claude-plugins/matrix-channel (install it with
+                                            # `/plugin install matrix@behalfbot`, set it up with
+                                            # /matrix:configure). bootstrap derives the
+                                            # session's CLAUDE_CHANNELS from this value.
+                                            # Alerts and the kill switch go to Matrix with
+                                            # CHASSIS_ALERT_TRANSPORT=matrix
+                                            # (chassis/docs/matrix-transport.md); briefings
+                                            # posted by post-to-channel.sh still need a
+                                            # discord, telegram or slack target.
+                                            # discord / telegram / slack are opt-in.
   secondary: {}                             # Add telegram_monitor, slack, etc. as needed
-  channel_topology:                         # Installer creates these channels in their Discord server
+  channel_topology:                         # Installer creates these rooms/channels in their chat app
     - id: <installer>-briefings             # Daily briefing target
     - id: <installer>-ops                   # System alerts, errors, heartbeat failures
     - id: <installer>-leads                 # CRM signals + outreach drafts

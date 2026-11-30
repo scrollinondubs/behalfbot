@@ -10,7 +10,8 @@
         <td><a href="{{ prefix }}/lists/{{ l.id }}"><strong>{{ l.name }}</strong></a>{% if l.notes %}<div class="crm-sub">{{ l.notes|truncate(90) }}</div>{% endif %}</td>
         <td data-label="Date">{{ l.event_date or "" }}</td>
         <td data-label="People">{{ l.members }}</td>
-        <td data-label="Coming">{{ l.headcount_yes + l.headcount_maybe }} <span class="muted small">({{ l.headcount_yes }} + {{ l.headcount_maybe }})</span></td>
+        {% if l.stages %}<td data-label="Coming"><span class="muted small">pipeline</span></td>
+        {% else %}<td data-label="Coming">{{ l.headcount_yes + l.headcount_maybe }} <span class="muted small">({{ l.headcount_yes }} + {{ l.headcount_maybe }})</span></td>{% endif %}
       </tr>
     {% endfor %}
     </tbody>

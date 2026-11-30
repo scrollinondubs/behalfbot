@@ -105,3 +105,27 @@ jobs:
       # dashboard tests should not depend on that.
       - run: pip install pytest pyyaml mcp==1.28.1 fastapi jinja2 httpx 'python-multipart>=0.0.31,<1'
       - run: python3 -m pytest chassis/second_brain/tests/ chassis/scripts/tests/ -v
+
+  # The CRM migrations against a real Postgres: 004 applied on an empty
+  # database, over 003 data, and twice in a row. The pytest job above has no
+  # database, so these classes skip there.
+  crm-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: crmtest
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pytest fastapi jinja2 httpx 'python-multipart>=0.0.31,<1' 'psycopg[binary]>=3.2,<4'
+      - run: python3 -m pytest chassis/scripts/tests/test_crm.py -v
+        env:
+          CHASSIS_TEST_PG_DSN: postgresql://postgres:ci-only@localhost:5432/crmtest

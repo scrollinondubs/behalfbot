@@ -231,10 +231,21 @@ get_state() {
 }
 
 # Mutex around the read-modify-write cycle below (new-jaxity#412/#409).
-# `mkdir` is atomic on every filesystem this script runs on (the container,
+# mkdir(2) is atomic on every filesystem this script runs on (the container,
 # macOS, Linux) with no external dependency (flock is not on macOS by
 # default) - exactly one caller can ever create "${STATE_FILE}.lock" at a
 # time, so it doubles as a zero-dependency mutex.
+#
+# The syscall is atomic; the /bin/mkdir binary is not guaranteed to be.
+# uutils coreutils (the default /usr/bin/mkdir on Ubuntu 26.04, and so on
+# GitHub's ubuntu-latest runners) checks exists() first, then treats an
+# EEXIST from mkdir(2) as success when the path is a directory - even
+# without -p. Two writers that both pass the exists() check both "win" the
+# lock, and one write is lost. zsh's zf_mkdir builtin calls mkdir(2)
+# directly and fails on EEXIST, so the lock no longer depends on which
+# coreutils the host ships. -F loads only zf_mkdir; plain mkdir/rm/mv stay
+# the external commands everywhere else in this file.
+zmodload -F zsh/files b:zf_mkdir
 #
 # This is NOT the same bug a unique-per-writer temp path fixes. A unique tmp
 # path only stops two writers' STAGING files from colliding - it does nothing
@@ -263,7 +274,7 @@ _state_lock_acquire() {
     # Verified directly: `f(){ local i=0; while ...; do local x; x=$i; done }`
     # prints "x=<value>" on every iteration after the first.
     local holder
-    while ! mkdir "$lock_dir" 2>/dev/null; do
+    while ! zf_mkdir "$lock_dir" 2>/dev/null; do
         # Stale-lock recovery: a dispatcher run that died mid-write (kill -9,
         # OOM) leaves the lock dir behind forever otherwise.
         holder=$(cat "$lock_dir/pid" 2>/dev/null || echo "")

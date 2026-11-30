@@ -10,6 +10,19 @@
 </section>
 
 <section class="panel">
+  <h2>Organisation</h2>
+  {% if contact.org_name %}<p>{{ contact.org_name }}</p>{% endif %}
+  <form class="crm-search" method="post" action="{{ prefix }}/contacts/{{ contact.id }}/org">
+    <select name="org_id" aria-label="Organisation">
+      <option value="">None</option>
+      {% for o in orgs %}<option value="{{ o.id }}"{% if contact.org_id == o.id %} selected{% endif %}>{{ o.name }}{% if o.domain %} ({{ o.domain }}){% endif %}</option>{% endfor %}
+    </select>
+    <button class="btn" type="submit">Link</button>
+  </form>
+  {% if not orgs %}<p class="muted small">No organisations yet. Add a target to a pipeline list to create one.</p>{% endif %}
+</section>
+
+<section class="panel">
   <h2>Lists</h2>
   {% if memberships %}
   <table class="status-table crm-table">
@@ -17,9 +30,10 @@
     <tbody>
     {% for m in memberships %}
       <tr>
-        <td><a href="{{ prefix }}/lists/{{ m.list_id }}#m{{ contact.id }}">{{ m.list_name }}</a></td>
+        <td><a href="{{ prefix }}/lists/{{ m.list_id }}#{% if m.stages %}t{{ m.member_id }}{% else %}m{{ contact.id }}{% endif %}">{{ m.list_name }}</a></td>
         <td data-label="Date">{{ m.event_date or "" }}</td>
-        <td data-label="Status"><span class="pill crm-{{ m.status }}">{{ m.status }}</span></td>
+        {% if m.stages %}<td data-label="Stage"><span class="pill">{{ m.stage or "" }}</span></td>
+        {% else %}<td data-label="Status"><span class="pill crm-{{ m.status }}">{{ m.status }}</span></td>{% endif %}
         <td data-label="Headcount">{{ m.headcount }}</td>
       </tr>
     {% endfor %}
