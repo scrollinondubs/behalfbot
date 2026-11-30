@@ -59,6 +59,7 @@ on:
       - 'chassis/scheduled-tasks/tests/test_fire_caps.sh'
       - 'chassis/scheduled-tasks/tests/test_fire_caps_e2e.sh'
       - 'chassis/scheduled-tasks/tests/test_state_write_race.sh'
+      - 'chassis/scheduled-tasks/tests/test_state_lock_recovery.sh'
       - 'chassis/scripts/gather-heartbeat-suppressions.sh'
       - 'chassis/scripts/colima-ensure.sh'
       - 'chassis/scripts/test-colima-ensure.sh'
@@ -127,6 +128,7 @@ on:
       - 'chassis/scheduled-tasks/tests/test_fire_caps.sh'
       - 'chassis/scheduled-tasks/tests/test_fire_caps_e2e.sh'
       - 'chassis/scheduled-tasks/tests/test_state_write_race.sh'
+      - 'chassis/scheduled-tasks/tests/test_state_lock_recovery.sh'
       - 'chassis/scripts/gather-heartbeat-suppressions.sh'
       - 'chassis/scripts/colima-ensure.sh'
       - 'chassis/scripts/test-colima-ensure.sh'
@@ -371,6 +373,7 @@ jobs:
       - name: Install zsh
         run: sudo apt-get update && sudo apt-get install -y zsh
       - run: zsh chassis/scheduled-tasks/tests/test_state_write_race.sh
+      - run: zsh chassis/scheduled-tasks/tests/test_state_lock_recovery.sh
       - run: zsh chassis/scheduled-tasks/tests/test_fire_caps.sh
       - run: zsh chassis/scheduled-tasks/tests/test_fire_caps_e2e.sh
   colima-ensure:
@@ -599,6 +602,7 @@ jobs:
           bash:plugins/dating/tests/test-swipe-host-control-flags.sh
           bash:plugins/dating/tests/test-swipe-host-session-lifecycle.sh
           zsh:chassis/scheduled-tasks/tests/test_state_write_race.sh
+          zsh:chassis/scheduled-tasks/tests/test_state_lock_recovery.sh
           zsh:chassis/scheduled-tasks/tests/test_fire_caps.sh
           "
           # test_fire_caps_e2e.sh is the one suite the ubuntu lane runs and
