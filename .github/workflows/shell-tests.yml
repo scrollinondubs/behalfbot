@@ -49,6 +49,8 @@ on:
       - 'chassis/scripts/_chassis-changelog.sh'
       - 'chassis/scripts/test-chassis-update-mode.sh'
       - 'chassis/.claude/hooks/discord-reply-param-fix.sh'
+      - 'chassis/.claude/hooks/principal-policy-hook.sh'
+      - 'chassis/scripts/test-principal-policy-hook.sh'
       - 'chassis/scripts/test-discord-reply-param-fix.sh'
       - 'chassis/scripts/patch-discord-plugin.sh'
       - 'chassis/scripts/test-patch-discord-plugin.sh'
@@ -115,6 +117,8 @@ on:
       - 'chassis/scripts/_chassis-changelog.sh'
       - 'chassis/scripts/test-chassis-update-mode.sh'
       - 'chassis/.claude/hooks/discord-reply-param-fix.sh'
+      - 'chassis/.claude/hooks/principal-policy-hook.sh'
+      - 'chassis/scripts/test-principal-policy-hook.sh'
       - 'chassis/scripts/test-discord-reply-param-fix.sh'
       - 'chassis/scripts/patch-discord-plugin.sh'
       - 'chassis/scripts/test-patch-discord-plugin.sh'
@@ -320,6 +324,16 @@ jobs:
       # 0 rather than blocking - a hook that mutes the channel on bad input
       # defeats its own purpose. No docker, no network.
       - run: bash chassis/scripts/test-discord-reply-param-fix.sh
+
+  principal-policy-hook:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Behavioural coverage for #321: the hook fires for non-principal
+      # senders on Matrix as well as Discord, judges identity by the tag's
+      # user_id and never the display name, and reads the JSON payload
+      # Claude Code actually sends.
+      - run: bash chassis/scripts/test-principal-policy-hook.sh
 
   patch-discord-plugin:
     runs-on: ubuntu-latest

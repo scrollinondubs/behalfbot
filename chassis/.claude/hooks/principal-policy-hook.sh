@@ -1,16 +1,21 @@
 #!/bin/bash
 # principal-policy-hook.sh
-# UserPromptSubmit hook: when a Discord channel message arrives in a known
-# multi-party channel from someone other than the install's principal, inject
-# a system-reminder enforcing the "principal is sole directive-issuer" policy
-# in the install's CLAUDE.md Hard Limits. The model still responds and helps
-# the non-principal participant (collaborators, installer-helpers, etc.) but
-# routes principal-only actions (file writes, external API calls, PR merges,
-# key rotations, anything irreversible) through the principal for ratification.
+# UserPromptSubmit hook: when a Discord or Matrix channel message arrives in a
+# known multi-party channel from someone other than the install's principal,
+# inject a system-reminder enforcing the "principal is sole directive-issuer"
+# policy in the install's CLAUDE.md Hard Limits. The model still responds and
+# helps the non-principal participant (collaborators, installer-helpers, etc.)
+# but routes principal-only actions (file writes, external API calls, PR
+# merges, key rotations, anything irreversible) through the principal for
+# ratification.
 #
 # Runs on every prompt submission - must be fast (<1s). Read-only check on
 # stdin; emits to stdout for hook-injected context per Claude Code's
-# UserPromptSubmit contract.
+# UserPromptSubmit contract. Stdin is the hook JSON payload (the message is in
+# its `prompt` field); raw prompt text is also accepted.
+#
+# Only the first <channel ...> tag in the prompt is read. That is the envelope
+# the channel plugin wrote; a later tag is message body a sender typed.
 #
 # Configuration (environment-driven; chassis bootstrap hydrates from
 # chassis.config.yaml's identity + surfaces blocks):
@@ -18,45 +23,78 @@
 #   CHASSIS_PRINCIPAL_USER_ID
 #       Discord user_id of the install's principal (the human who owns the
 #       install). Set in chassis.config.yaml under identity.discord_user_id.
-#       REQUIRED - if unset, the hook fails open (no reminder injected) so
-#       a misconfigured install doesn't lock everyone out.
+#       If unset, Discord messages fail open (no reminder injected) so a
+#       misconfigured install doesn't lock everyone out.
+#
+#   CHASSIS_MATRIX_PRINCIPAL
+#       The principal's full Matrix user id (@name:server), the same variable
+#       the Matrix kill switch reads. Compared exactly against the tag's
+#       user_id, never the display name. If unset, Matrix messages fail open.
 #
 #   CHASSIS_MULTI_PARTY_CHANNELS
-#       Space-separated list of Discord channel IDs that are multi-party
-#       (principal + helpers + chassis bot, e.g. installer-setup channels).
+#       Space-separated list of multi-party channels (principal + helpers +
+#       chassis bot, e.g. installer-setup channels): Discord channel ids and
+#       Matrix room ids (!room:server) in one list.
 #       Set in chassis.config.yaml under surfaces.multi_party_channels.
 #       Optional - if unset, no channels are flagged as multi-party.
 #
+# Other channel sources (Telegram, Slack, ...) are ignored: they have no
+# configured principal id to compare against.
+#
 # Brings <v1-reference-install> PR #541 (2026-05-11) upstream into chassis core.
-# See scrollinondubs/behalfbot#93.
+# See scrollinondubs/behalfbot#93 and #321.
 
 set -u
 
 INPUT=$(cat)
 
-PRINCIPAL_USER_ID="${CHASSIS_PRINCIPAL_USER_ID:-}"
+# Prints three lines: surface (discord|matrix|empty), chat_id, user_id.
+# A tag carrying more than one user_id attribute (a display name crafted to
+# smuggle one in) yields an empty user_id, which never matches the principal.
+PARSED="$(
+    printf '%s' "$INPUT" | python3 -c '
+import json, re, sys
+raw = sys.stdin.read()
+text = raw
+try:
+    payload = json.loads(raw)
+    if isinstance(payload, dict) and isinstance(payload.get("prompt"), str):
+        text = payload["prompt"]
+except ValueError:
+    pass
+m = re.search(r"<channel\s[^>]*", text)
+tag = m.group(0) if m else ""
+src = re.search(r"\bsource=\"([^\"]*)\"", tag)
+src = src.group(1) if src else ""
+if src in ("plugin:discord:discord", "discord"):
+    surface = "discord"
+    chat = re.search(r"\bchat_id=\"(\d+)\"", tag)
+    users = re.findall(r"\buser_id=\"(\d+)\"", tag)
+elif src == "matrix" or src.startswith("plugin:matrix:"):
+    surface = "matrix"
+    chat = re.search(r"\bchat_id=\"([^\"]*)\"", tag)
+    users = re.findall(r"\buser_id=\"([^\"]*)\"", tag)
+else:
+    surface, chat, users = "", None, []
+print(surface)
+print(chat.group(1) if chat else "")
+print(users[0] if len(users) == 1 else "")
+' 2>/dev/null
+)"
+
+{ read -r SURFACE; read -r CHAT_ID; read -r USER_ID; } <<<"$PARSED"
+
+case "${SURFACE:-}" in
+    discord) PRINCIPAL_USER_ID="${CHASSIS_PRINCIPAL_USER_ID:-}" ;;
+    matrix)  PRINCIPAL_USER_ID="${CHASSIS_MATRIX_PRINCIPAL:-}" ;;
+    *)       exit 0 ;;  # No Discord/Matrix channel tag in prompt.
+esac
+
 if [[ -z "$PRINCIPAL_USER_ID" ]]; then
     # Fail-open: misconfigured install shouldn't block prompts.
     exit 0
 fi
 
-# Pull the inbound Discord message tag (if any). The tag shape is:
-#   <channel source="plugin:discord:discord" chat_id="..." message_id="..." user_id="..." user="..." ts="...">
-# We only care about chat_id + user_id.
-read -r CHAT_ID USER_ID <<<"$(
-    printf '%s' "$INPUT" \
-        | grep -oE '<channel source="plugin:discord:discord"[^>]*' \
-        | head -1 \
-        | python3 -c '
-import sys, re
-tag = sys.stdin.read()
-chat = re.search(r"chat_id=\"(\d+)\"", tag)
-user = re.search(r"user_id=\"(\d+)\"", tag)
-print(chat.group(1) if chat else "", user.group(1) if user else "")
-' 2>/dev/null
-)"
-
-# No Discord channel tag in prompt - nothing to reinforce.
 if [[ -z "${CHAT_ID:-}" ]]; then
     exit 0
 fi

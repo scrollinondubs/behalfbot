@@ -196,9 +196,13 @@ The shipped `chassis.config.yaml` has `surfaces.primary: matrix`, so
    remote kill switch there; see `chassis/docs/matrix-transport.md`. The alert
    transport itself still defaults to Discord when unset.
 
+`chassis/.claude/hooks/principal-policy-hook.sh` reads Matrix messages too: it
+compares the sender's user id with `CHASSIS_MATRIX_PRINCIPAL` and reminds the
+agent about non-principal senders in rooms listed in
+`CHASSIS_MULTI_PARTY_CHANNELS`.
+
 Still Discord-shaped: briefings posted with `post-to-channel.sh` have no Matrix
-branch yet, and `principal-policy-hook.sh` does not yet recognise Matrix
-messages.
+branch yet.
 
 ## Going further
 

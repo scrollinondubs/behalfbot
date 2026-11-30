@@ -18,6 +18,10 @@ Semver:
 
 ## Unreleased
 
+### Fixed
+
+- **`principal-policy-hook.sh` never fired on Matrix, and never fired on real input at all** (#321). It only matched Discord tags, and it grepped stdin for a literal `source="..."` tag while Claude Code hands a UserPromptSubmit hook a JSON payload with the quotes escaped. It now reads the payload's `prompt` (raw text still works), takes the first `<channel>` tag only, and handles Matrix: the sender's `user_id` is compared exactly with `CHASSIS_MATRIX_PRINCIPAL` (the kill switch's variable), never the display name, and a tag carrying two `user_id` attributes counts as a non-principal. Matrix room ids go in `CHASSIS_MULTI_PARTY_CHANNELS` next to Discord channel ids. Each surface fails open on its own when its principal id is unset, so a Matrix-only install no longer needs `CHASSIS_PRINCIPAL_USER_ID`. Other channel sources are still ignored. Discord output is unchanged. **Existing installs:** to cover Matrix, set `CHASSIS_MATRIX_PRINCIPAL` and add multi-party room ids to `CHASSIS_MULTI_PARTY_CHANNELS`. The hook only runs where the install registers it under `UserPromptSubmit`.
+
 ## v0.7.0 - 2026-11-30
 
 Plugins pin moves to behalfbot-plugins v0.7.21, which adds `sdr-outreach` (needs chassis 0.7.0 and `004_crm_pipeline.sql`).
