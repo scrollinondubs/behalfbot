@@ -61,6 +61,16 @@ if [[ -n "$secondary" ]]; then
 fi
 ```
 
+## Matrix
+
+`matrix` is the default `surfaces.primary`. The conversation runs on the
+Claude Code channel plugin in `claude-plugins/matrix-channel/` (setup in
+`docs/SELF_INSTALL.md`, "Matrix as a chat surface"). Alerts go to Matrix
+through `chassis/scripts/alert-post.sh` with `CHASSIS_ALERT_TRANSPORT=matrix`
+(`chassis/docs/matrix-transport.md`). The `post-to-*` fan-out above has no
+Matrix branch yet, so a Matrix-primary install still needs a Discord,
+Telegram or Slack target for `briefings`.
+
 ## Telegram supergroup-topics
 
 For installers using one Telegram supergroup with multiple forum topics (vs separate chats per channel), append `/<thread_id>` to the chat_id in the env var:
