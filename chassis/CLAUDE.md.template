@@ -84,11 +84,12 @@ All MCP servers registered in `.mcp.json`. See `docs/mcp-setup.md` for setup. De
 
 Plus opt-in MCPs per `chassis.config.yaml.modules.*` flags. See `docs/mcp-setup.md` for the full list.
 
-## Discord Channel
+## Chat Channel
 
-{{INSTANCE_NAME}} can receive tasks via Discord. Wire via `claude /discord:configure` after installing the `discord@claude-plugins-official` plugin.
+{{INSTANCE_NAME}} receives tasks over Matrix by default, through the `matrix@behalfbot` plugin (`/matrix:configure`, `/matrix:access`). Its messages arrive as `<channel source="matrix" ...>` and you answer with its `reply` tool.
+Discord is opt-in and works the same way: install `discord@claude-plugins-official` and wire it with `/discord:configure`.
 
-- Messages in Discord = task queue items. Do the work, report results.
+- Messages in the chat channel = task queue items. Do the work, report results.
 - Same hard limits apply: no publishing, no sending emails, no merging PRs without {{INSTALLER_NAME}}'s approval.
 - Channel context matters. Document your channel topology + per-channel defaults below:
 

@@ -22,7 +22,8 @@ All three paths produce the same artifact — the same chassis runs underneath, 
 
 - **Heartbeat dispatcher** — gather-first scheduled tasks. ~96 ticks/day, ~4 actual model invocations (cost-aware by design).
 - **Morning briefing pipeline** — daily synthesis of calendar, inbox, news pulse, second-brain notes, and anything else you wire in.
-- **Discord intake** — primary chat surface; channel routing convention + voice-note transcription built in.
+- **Matrix chat surface** - the default, on a homeserver you control (`claude-plugins/matrix-channel/`, installed with `/plugin install matrix@behalfbot`); voice-note transcription built in.
+- **Discord, Telegram and Slack** - opt-in surfaces; channel routing convention shared with Matrix.
 - **MCP wiring stubs** — pre-shaped slots for Anthropic-style MCP servers (Gmail, Google Calendar, Drive, GitHub, plus your install's pickups).
 - **Hook-layer guardrails** — safety enforced as code, not as runtime prompts. Hardcoded limits survive context resets.
 - **Welfare-check** — generic "operator-silent → emergency-contact cascade" pattern. Configurable per install.
@@ -120,7 +121,7 @@ Refer to `chassis/scripts/migrate-customer-state.sh --help` for flag details. Th
 3. **Clone this repo** to your install machine: `git clone https://github.com/scrollinondubs/behalfbot.git`
 4. **Drop your profile + config** into the repo root, overwriting the templates.
 5. **Run** `bash bootstrap.sh`. The script reads your overlay, hydrates secrets, bakes the runtime env, and brings up the chassis container (or systemd unit on Linux installs).
-6. **First-heartbeat smoke test.** Three consecutive clean morning briefings to your configured Discord channel = install signed off.
+6. **First-heartbeat smoke test.** Three consecutive clean morning briefings to your configured briefings channel = install signed off.
 
 Total wall-clock time, wizard-assisted: 30-45 minutes once your accounts are provisioned. Self-serve from cold: 2-4 hours typical, more if you're new to Docker / Tailscale / Vaultwarden.
 
