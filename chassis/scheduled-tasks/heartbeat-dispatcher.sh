@@ -245,7 +245,11 @@ get_state() {
 # directly and fails on EEXIST, so the lock no longer depends on which
 # coreutils the host ships. -F loads only zf_mkdir; plain mkdir/rm/mv stay
 # the external commands everywhere else in this file.
-zmodload -F zsh/files b:zf_mkdir
+zmodload -F zsh/files b:zf_mkdir b:zf_mv
+# $$ is the parent shell's PID inside a `( ... )` or `&` subshell, so a
+# backgrounded writer that recorded $$ would name a live process even after
+# it died. $sysparams[pid] is always the calling process's own PID.
+zmodload -F zsh/system p:sysparams
 #
 # This is NOT the same bug a unique-per-writer temp path fixes. A unique tmp
 # path only stops two writers' STAGING files from colliding - it does nothing
@@ -264,24 +268,62 @@ zmodload -F zsh/files b:zf_mkdir
 # reuse the identical mutex rather than growing a second, subtly-different copy
 # of it. Defaults to $STATE_FILE, so every existing call site and
 # tests/test_state_write_race.sh are unchanged.
+#
+# Ownership is a file named "pid.<PID>" inside the lock dir, so the owner is
+# part of the directory entry itself. Stale-lock recovery (a holder killed
+# mid-write, behalfbot#324) is a takeover, not a break-and-retry: a waiter
+# that sees pid.<dead> renames it to pid.<self> with rename(2). Only one
+# waiter's rename of that exact entry can succeed, so exactly one waiter
+# inherits the dead holder's lock and the rest keep waiting. The lock dir
+# never disappears during recovery, so two waiters can never both win
+# zf_mkdir after breaking it. A plain "pid" file is the pre-#324 format and
+# is taken over the same way, so a lock an older dispatcher left stuck clears
+# after upgrade.
+#
+# Not covered: a holder killed between zf_mkdir and creating its pid file
+# leaves an ownerless dir. That window is two builtins wide; the 10s timeout
+# is its only recovery.
+_state_lock_pid_alive() {
+    local pid="$1"
+    [[ "$pid" == <-> ]] || return 1
+    kill -0 "$pid" 2>/dev/null && return 0
+    # EPERM: the process exists but belongs to another user.
+    [[ "$(kill -0 "$pid" 2>&1)" == *"not permitted"* ]]
+}
+
 _state_lock_acquire() {
     local target="${1:-$STATE_FILE}"
     local lock_dir="${target}.lock"
+    local me="${sysparams[pid]}"
     local waited_ms=0
     # Declared once, outside the loop - zsh prints "holder=<value>" to stdout
     # (like a bare `typeset holder` would) if `local holder` re-runs on a
     # variable that already holds a value from the previous iteration.
     # Verified directly: `f(){ local i=0; while ...; do local x; x=$i; done }`
     # prints "x=<value>" on every iteration after the first.
-    local holder
-    while ! zf_mkdir "$lock_dir" 2>/dev/null; do
-        # Stale-lock recovery: a dispatcher run that died mid-write (kill -9,
-        # OOM) leaves the lock dir behind forever otherwise.
-        holder=$(cat "$lock_dir/pid" 2>/dev/null || echo "")
-        if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then
-            rmdir "$lock_dir" 2>/dev/null || true
-            continue
+    local holder="" owner_file=""
+    local -a owners
+    while true; do
+        if zf_mkdir "$lock_dir" 2>/dev/null; then
+            : > "$lock_dir/pid.$me"
+            return 0
         fi
+        holder=""
+        owners=("$lock_dir"/pid.<->(N) "$lock_dir"/pid(N))
+        for owner_file in "${owners[@]}"; do
+            if [[ "${owner_file:t}" == pid ]]; then
+                holder=$(cat "$owner_file" 2>/dev/null || echo "")
+            else
+                holder="${owner_file:t}"
+                holder="${holder#pid.}"
+            fi
+            [[ -n "$holder" ]] || continue
+            _state_lock_pid_alive "$holder" && continue
+            if zf_mv "$owner_file" "$lock_dir/pid.$me" 2>/dev/null; then
+                log "state lock: took over from dead holder pid $holder"
+                return 0
+            fi
+        done
         sleep 0.1 2>/dev/null || sleep 1
         waited_ms=$((waited_ms + 100))
         if [[ $waited_ms -ge 10000 ]]; then
@@ -289,13 +331,21 @@ _state_lock_acquire() {
             return 1
         fi
     done
-    echo $$ > "$lock_dir/pid"
-    return 0
 }
 
+# Rename, then delete. A holder killed partway through a plain rm -rf could
+# leave the dir with its pid file already gone, which no waiter can recover.
+# Checking for our own pid file first leaves a lock we do not own alone.
 _state_lock_release() {
     local target="${1:-$STATE_FILE}"
-    rm -rf "${target}.lock"
+    local lock_dir="${target}.lock"
+    local me="${sysparams[pid]}"
+    local gone="${lock_dir}.released.${me}.${RANDOM}${RANDOM}"
+    [[ -e "$lock_dir/pid.$me" ]] || return 0
+    zf_mv "$lock_dir" "$gone" 2>/dev/null && rm -rf "$gone"
+    # Callers run this as a bare statement; a nonzero return would kill the
+    # whole run under set -e (new-jaxity#394).
+    return 0
 }
 
 set_state() {
