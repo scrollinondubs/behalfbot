@@ -33,7 +33,7 @@ All three paths produce the same artifact — the same chassis runs underneath, 
 
 ## Plugin ecosystem
 
-Behalf.bot honours the **OpenClaw plugin standard**. Any plugin published on [**ClawHub.ai**](https://clawhub.ai) installs against the chassis without adaptation — same manifest schema (`openclaw.plugin.json`), same skill+script layout, same activation contract. Drop a plugin under `plugins/<name>/`, flip its `chassis.config.yaml` toggle, and it's live on the next heartbeat tick.
+Behalf.bot plugins borrow their shape from OpenClaw: a manifest (`openclaw.plugin.json`), a skill plus script layout, and an activation contract. That makes skills published on [**ClawHub.ai**](https://clawhub.ai) (SKILL.md bundles) straightforward to port, but they are not drop-in: ClawHub plugins are npm packages with their own `openclaw.compat.pluginApi` metadata, and the `openclaw.plugin.json` manifest is chassis-only (see `plugins/loom-vision/CLAWHUB_SUBMISSION.md`). To add a plugin, put it under `plugins/<name>/`, flip its `chassis.config.yaml` toggle, and it's live on the next heartbeat tick.
 
 A few opt-in plugins ship in this repo as references:
 
