@@ -581,6 +581,69 @@ max_fires_per_day: 2
 
 ---
 
+## operator-inbox (chassis-shipped, default-on)
+
+Delivers messages from the install's operator. The Discord channel plugin
+drops every message written by a bot, so an operator agent posting in a shared
+channel never reaches this install's agent. Instead the operator runs
+`chassis/scripts/operator-say.sh` over ssh, which writes one file under
+`$CUSTOMER_HOME/inbox/operator/`. This gather counts waiting files with no
+model; on a fire the agent acts on each message, acknowledges it in the
+primary channel, and moves it to `inbox/operator/done/` with
+`operator-inbox-done.sh`, so nothing is delivered twice. Silent when the inbox
+is empty or absent.
+
+`critical` because this is how an operator reaches an install that is in
+conservation mode. The dedup key is the set of message ids: a message the agent
+could not finish waits 2h before a retry, and a new message fires at once.
+Trust model and send command: `docs/operator-inbox.md`.
+
+```yaml
+schedule: every 15m
+gather: state/chassis-root/scripts/gather-operator-inbox.sh
+condition: threshold count > 0
+prompt: state/chassis-root/scheduled-tasks/operator-inbox-prompt.md
+model: sonnet
+budget: 2
+criticality: critical
+max_fires_per_day: 16
+realert_after: 2h
+dedupe_key: [.items[].id]
+```
+
+---
+
+## github-notifications (chassis-shipped, default-on when GITHUB_PAT is set)
+
+Reads the agent's own GitHub inbox. The gather asks the API for unread
+notifications where the agent's account is participating (a mention, a review
+request, a comment on a thread it opened or joined), with no model. On a fire
+the agent reads each thread, acts on requests and rulings from trusted logins,
+replies on the thread, asks its principal for anything only they can decide,
+then marks the thread read. Without `GITHUB_PAT` the gather reports
+`skipped` and the heartbeat never fires, so the block can stay as it is.
+
+Needs a classic PAT (`notifications` or `repo` scope): the notifications API
+does not accept fine-grained PATs, and the gather reports a 403 as an `error`.
+Set `GITHUB_TRUSTED_LOGINS` in `.env` (comma-separated, normally the principal
+and the operator) to say whose comments count as instructions; unset, only the
+repo owner's do.
+
+```yaml
+schedule: every 15m
+gather: state/chassis-root/scripts/gather-github-notifications.sh
+condition: threshold count > 0
+prompt: state/chassis-root/scheduled-tasks/github-notifications-prompt.md
+model: sonnet
+budget: 1
+criticality: normal
+max_fires_per_day: 12
+realert_after: 4h
+dedupe_key: [.items[] | {thread_id, updated_at}]
+```
+
+---
+
 ## Active heartbeats
 
 <!--

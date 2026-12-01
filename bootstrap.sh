@@ -277,6 +277,9 @@ hydrate_env() {
 
 # === REQUIRED (every install) ===
 # GITHUB_PAT=<from password manager>
+# GitHub logins whose comments the github-notifications heartbeat treats as
+# instructions (principal, operator). Unset: only the repo owner's.
+# GITHUB_TRUSTED_LOGINS=<principal login>,<operator login>
 # OPENAI_API_KEY=<from password manager>
 # DISCORD_BOT_TOKEN=<from password manager>
 

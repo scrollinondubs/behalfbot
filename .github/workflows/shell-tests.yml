@@ -76,6 +76,17 @@ on:
       - 'chassis/scripts/test-alert-transport.sh'
       - 'chassis/scripts/encrypted-s3-upload.sh'
       - 'chassis/scripts/test-encrypted-s3-upload-lock.sh'
+      - 'chassis/scripts/operator-say.sh'
+      - 'chassis/scripts/operator-inbox-done.sh'
+      - 'chassis/scripts/gather-operator-inbox.sh'
+      - 'chassis/scripts/test-operator-inbox.sh'
+      - 'chassis/scripts/gather-github-notifications.sh'
+      - 'chassis/scripts/test-github-notifications.sh'
+      - 'chassis/.claude/hooks/guardrails.sh'
+      - 'chassis/HEARTBEATS.md.template'
+      - 'chassis/scheduled-tasks/operator-inbox-prompt.md'
+      - 'chassis/scheduled-tasks/github-notifications-prompt.md'
+      - 'chassis/scheduled-tasks/tests/test_default_heartbeats.sh'
       - '.github/workflows/shell-tests.yml'
   push:
     branches: [main]
@@ -145,10 +156,54 @@ on:
       - 'chassis/scripts/test-alert-transport.sh'
       - 'chassis/scripts/encrypted-s3-upload.sh'
       - 'chassis/scripts/test-encrypted-s3-upload-lock.sh'
+      - 'chassis/scripts/operator-say.sh'
+      - 'chassis/scripts/operator-inbox-done.sh'
+      - 'chassis/scripts/gather-operator-inbox.sh'
+      - 'chassis/scripts/test-operator-inbox.sh'
+      - 'chassis/scripts/gather-github-notifications.sh'
+      - 'chassis/scripts/test-github-notifications.sh'
+      - 'chassis/.claude/hooks/guardrails.sh'
+      - 'chassis/HEARTBEATS.md.template'
+      - 'chassis/scheduled-tasks/operator-inbox-prompt.md'
+      - 'chassis/scheduled-tasks/github-notifications-prompt.md'
+      - 'chassis/scheduled-tasks/tests/test_default_heartbeats.sh'
       - '.github/workflows/shell-tests.yml'
   workflow_dispatch:
 
 jobs:
+  operator-inbox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The operator inbox exists because the Discord channel plugin drops
+      # every bot-authored message, so an operator agent cannot reach an
+      # install's agent through chat. Proves a message is delivered once and
+      # only once, a body cannot forge its header, an inbox others can write
+      # to delivers nothing, and guardrails.sh stops the agent writing its own
+      # operator message. No network, no docker.
+      - run: bash chassis/scripts/test-operator-inbox.sh
+
+  github-notifications:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # A ruling on an agent's own repo sat unseen for nine hours because
+      # nothing read its GitHub notifications. Stubs curl: proves the gather
+      # emits {count, items}, every failure is count 0 with a distinct error,
+      # and the token never reaches argv or the output.
+      - run: bash chassis/scripts/test-github-notifications.sh
+
+  default-heartbeats:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The template blocks for operator-inbox and github-notifications parse
+      # through the dispatcher's own parser, resolve their paths, and run end
+      # to end over real dispatcher ticks with claude stubbed.
+      - name: Install zsh
+        run: sudo apt-get update && sudo apt-get install -y zsh
+      - run: zsh chassis/scheduled-tasks/tests/test_default_heartbeats.sh
+
   encrypted-s3-upload-lock:
     runs-on: ubuntu-latest
     steps:

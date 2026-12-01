@@ -84,7 +84,7 @@ failure, so copy them literally.
 
 | Vaultwarden item | Needed when |
 |---|---|
-| `Behalf.bot - GitHub PAT` | Always. Scopes: `repo`, `workflow`, `read:org`. |
+| `Behalf.bot - GitHub PAT` | Always. A **classic** PAT with scopes `repo`, `workflow`, `read:org` (`repo` also covers notifications). Fine-grained PATs cannot read notifications, so the `github-notifications` heartbeat would report a 403. |
 | `Behalf.bot - chassis OpenAI key` | Always. |
 | `Behalf.bot - Postgres password` | Always. `openssl rand -base64 32`. |
 | `Behalf.bot - Vaultwarden API token` | Always. |
