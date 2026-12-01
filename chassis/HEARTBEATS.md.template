@@ -608,7 +608,7 @@ budget: 2
 criticality: critical
 max_fires_per_day: 16
 realert_after: 2h
-dedupe_key: [.items[].id]
+dedupe_key: .items | map(.id)
 ```
 
 ---
@@ -639,7 +639,7 @@ budget: 1
 criticality: normal
 max_fires_per_day: 12
 realert_after: 4h
-dedupe_key: [.items[] | {thread_id, updated_at}]
+dedupe_key: .items | map({thread_id, updated_at})
 ```
 
 ---

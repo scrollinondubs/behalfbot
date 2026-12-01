@@ -115,7 +115,14 @@ rm -f "$HOME_DIR/.env"
 
 # 4. Nothing unread.
 serve 200 '[]'
-check "$(run GITHUB_PAT="$TOKEN")" '{"count":0,"items":[]}' "empty inbox is count 0"
+check "$(run GITHUB_PAT="$TOKEN")" '{"count":0,"trusted_logins":[],"items":[]}' "empty inbox is count 0, no trusted logins configured"
+
+# 4b. Trusted logins reach the prompt through the payload, trimmed.
+check "$(run GITHUB_PAT="$TOKEN" GITHUB_TRUSTED_LOGINS=' principal-user , operator-bot ,' | jq -c .trusted_logins)" \
+    '["principal-user","operator-bot"]' "trusted logins from the environment, trimmed"
+printf 'GITHUB_TRUSTED_LOGINS="from-file"\n' > "$HOME_DIR/.env.baked"
+check "$(run GITHUB_PAT="$TOKEN" | jq -c .trusted_logins)" '["from-file"]' "trusted logins from .env.baked"
+rm -f "$HOME_DIR/.env.baked"
 
 # 5. Every failure is count 0 with a distinct error.
 expect_error() {

@@ -77,7 +77,7 @@ it fires at most 16 times a day. A new message fires at once.
 
 ```
 ---
-id: 20261201T180512Z-a1b2c3d4
+id: 20261201T180512.481230Z-a1b2c3d4
 from: operator
 sent_at: 2026-12-01T18:05:12Z
 ref: https://github.com/<owner>/<repo>/issues/1

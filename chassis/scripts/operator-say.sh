@@ -121,7 +121,15 @@ owner_of() {
     stat -c '%u:%g' "$1" 2>/dev/null || stat -f '%u:%g' "$1"
 }
 
-ID="$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+# Microseconds keep ids in send order within one second, which is the order
+# the gather delivers them in. EPOCHREALTIME is bash 5; older shells fall back
+# to GNU date's %N, then to zeros.
+micro="${EPOCHREALTIME#*.}"
+if [[ -z "${EPOCHREALTIME:-}" || ! "$micro" =~ ^[0-9]{6}$ ]]; then
+    micro="$(date +%N 2>/dev/null | cut -c1-6)"
+    [[ "$micro" =~ ^[0-9]{6}$ ]] || micro="000000"
+fi
+ID="$(date -u +%Y%m%dT%H%M%S).${micro}Z-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 SENT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 TMP_FILE="$INBOX/.tmp/$ID.md"
 FINAL="$INBOX/$ID.md"

@@ -59,7 +59,7 @@ export CUSTOMER_HOME="$H"
 check "$(bash "$GATHER")" '{"count":0}' "gather with no inbox dir is silent"
 
 out="$(bash "$SAY" --from operator --ref https://example.test/pr/1 "please rebase PR 1")"
-[[ "$out" =~ ^queued\ [0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ ]] && ok || bad "send prints 'queued <id>', got '$out'"
+[[ "$out" =~ ^queued\ [0-9]{8}T[0-9]{6}\.[0-9]{6}Z-[0-9a-f]{8}$ ]] && ok || bad "send prints 'queued <id>', got '$out'"
 ID1="${out#queued }"
 
 check "$(mode_of "$H/inbox/operator")" "700" "inbox dir is 0700"
