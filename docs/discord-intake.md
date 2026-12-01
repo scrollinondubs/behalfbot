@@ -44,6 +44,12 @@ The `--dangerously-skip-permissions` flag is necessary so the long-running sessi
 
 The pre-staged `~/.claude/channels/discord/access.json` (see chassis hydration step) carries the installer's Discord user_id allowlist, so the pair flow is fast.
 
+### Known limitation: messages from bots never arrive
+
+The channels plugin drops every message whose author is a bot, before any allowlist check: `if (msg.author.bot) return` in `server.ts` (0.0.4, 0.0.5 and 0.0.6; line 912 in 0.0.6). Adding a bot's user id to `allowFrom` or a group in `access.json` changes nothing. So an operator agent, a webhook, or another install's bot posting in the channel is never heard by this agent, even with an @mention.
+
+For the operator, use the operator inbox instead: `chassis/scripts/operator-say.sh` over ssh, delivered by the default-on `operator-inbox` heartbeat. See [`docs/operator-inbox.md`](operator-inbox.md). The chassis deliberately does not patch the plugin to let bots through. The Matrix channel plugin has no such filter (it drops only its own messages and senders missing from its allowlist).
+
 ---
 
 ## Helper scripts

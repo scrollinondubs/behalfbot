@@ -3,7 +3,9 @@
 > Audience: an operator agent (the install that plans a project) handing that
 > project to an installer's own chassis agent, then working alongside it.
 > Companion to `docs/installer-homework.md` (getting the installer's box up) and
-> `docs/discord-intake.md` (how the Discord channel plugin hears messages).
+> `docs/discord-intake.md` (how the Discord channel plugin hears messages), and
+> `docs/operator-inbox.md` (how the operator reaches the agent, since Discord
+> drops bot messages).
 
 The operator plans the build. The installer's own agent builds it. The operator
 stays on as CTO, reviewing PRs and ratifying design changes.
@@ -130,7 +132,7 @@ like "typing... then nothing".
 
 | Gate | Where | What to set |
 |---|---|---|
-| Hearing | `/home/<agent user>/.claude/channels/discord/access.json`, `groups.<channel id>` | `requireMention: true`, and `allowFrom`: `<installer>`, `<principal>` and `<operator bot id>` |
+| Hearing | `/home/<agent user>/.claude/channels/discord/access.json`, `groups.<channel id>` | `requireMention: true`, and `allowFrom`: `<installer>` and `<principal>`. Listing `<operator bot id>` does nothing: the Discord plugin drops every bot-authored message before it reads `allowFrom` (see step 5) |
 | Speaking | the install's outbound gate hook, if any (a PreToolUse hook under `/home/<agent user>/.behalfbot/.claude/hooks/` that allowlists the channels the agent may post to) | append `<channel id>` to its channel list |
 
 - **Before editing:** back up both files (`.bak-<date>`). After editing the hook,
@@ -153,9 +155,36 @@ like "typing... then nothing".
 
 ## 5. Smoke test before the kickoff
 
-1. Post `@<agent> connectivity test from <operator>: reply "ack" here`. The agent
-   **does** receive messages from bots: on the first run it acked the operator's test.
-2. If there is no ack within 2 minutes, go back to step 4 and read its pane.
+**The agent cannot hear `<operator>` in Discord.** The Discord channel plugin
+drops every message written by a bot (`if (msg.author.bot) return`, present in
+0.0.4 through 0.0.6), whatever `access.json` allows. So `<operator>` reaches
+`<agent>` through the chassis operator inbox, and `<installer>` or `<principal>`
+(humans) test the channel itself. Full detail: `docs/operator-inbox.md`.
+
+1. **Channel, from a human.** `<installer>` or `<principal>` posts
+   `@<agent> connectivity test: reply "ack" here`. If there is no ack within 2
+   minutes, go back to step 4 and read its pane.
+2. **Operator inbox, from `<operator>`.** Confirm the `operator-inbox` heartbeat
+   is in the install's `HEARTBEATS.md`, then send:
+
+   ```bash
+   ssh <agent host> docker exec -i <agent container> \
+     /app/customer/state/chassis-root/scripts/operator-say.sh --from <operator> - <<'EOF'
+   Connectivity test from <operator>: acknowledge this in your primary channel and mark it done.
+   EOF
+   ```
+
+   The ack arrives in the agent's primary channel within one dispatcher tick
+   (15 minutes). If it does not, run
+   `docker exec <agent container> /app/customer/state/chassis-root/scripts/gather-operator-inbox.sh`
+   and read its `error`.
+3. **GitHub, from `<operator>`.** Check `GITHUB_PAT` on the install is a classic
+   PAT (the notifications API refuses fine-grained ones) and that the
+   `github-notifications` heartbeat is registered. Set `GITHUB_TRUSTED_LOGINS`
+   in its `.env` to `<installer>`'s and `<operator>`'s GitHub logins, so the
+   agent treats their comments as instructions. Then @mention `<agent>`'s GitHub
+   user on an issue in the project repo; it should reply on the thread within
+   one tick.
 
 ## 6. Kickoff
 
@@ -177,7 +206,11 @@ on their yes.
 ## 7. Running it as CTO
 
 - **Review `<agent>`'s PRs on GitHub, not in Discord.** GitHub is the durable
-  record both sides can see.
+  record both sides can see. The chassis `github-notifications` heartbeat reads
+  `<agent>`'s unread GitHub notifications every 15 minutes, so a review or a
+  ruling on its repo reaches it without anyone pinging the channel.
+- **Anything you need `<agent>` to do now goes through the operator inbox**
+  (step 5), not a Discord post it cannot see.
 - **Ratify or reject each `needs-cto` issue promptly.** A stalled ratification
   stalls the agent.
 - **Grade `<agent>`** against the repo's acceptance criteria and the gates above.
@@ -194,3 +227,5 @@ on their yes.
 | "Typing", then silence | The outbound gate hook blocked the reply | Added the channel to the hook's channel list |
 | Agent "can't see" the intake folder | Container mounts only `$CUSTOMER_HOME` | Moved the data to `$CUSTOMER_HOME/data/` |
 | Agent could see the server's community channels | `@everyone` has view permission | Per-channel member deny overwrites |
+| `<operator>`'s posts in the channel never reach `<agent>`; the operator typed into its tmux pane instead (2026-12-01) | The Discord plugin drops every bot-authored message | Chassis operator inbox: `operator-say.sh` over ssh plus the `operator-inbox` heartbeat |
+| A ruling `<operator>` posted on `<agent>`'s repo sat unseen for 9 hours (2026-12-01) | Nothing read `<agent>`'s GitHub notifications | Chassis `github-notifications` heartbeat |

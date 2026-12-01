@@ -81,6 +81,8 @@ Copy `chassis/HEARTBEATS.md.template` to `${CHASSIS_HOME}/HEARTBEATS.md`. Append
 - `morning-briefing` (daily 08:00, opus, budget 5)
 - `github-issue-triage` (every 30m, sonnet, budget 2)
 - `daily-log` (daily 23:00, sonnet, budget 1)
+- `operator-inbox` (every 15m, sonnet, budget 2): delivers messages the operator sends with `operator-say.sh`. Copy the block from `chassis/HEARTBEATS.md.template`. See `docs/operator-inbox.md`.
+- `github-notifications` (every 15m, sonnet, budget 1): the agent's unread GitHub notifications. Copy the block from the template. Silent without `GITHUB_PAT`; needs a classic PAT.
 
 Then for each enabled plugin, append the heartbeats it declares in `contracts.heartbeats`:
 
