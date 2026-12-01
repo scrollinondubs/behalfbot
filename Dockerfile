@@ -224,7 +224,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends imagemagick pandoc \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/* \
- && pip install --no-cache-dir 'rmscene>=0.6,<1' 'rmc>=0.3,<1'
+ && pip install --no-cache-dir 'rmscene>=0.6,<1' 'rmc>=0.3,<1' 'pypdf==6.21.4'
 
 # Docker CLI — required by the `docker-prune` heartbeat to clean stale
 # build cache + unused images from the host docker daemon. The chassis
