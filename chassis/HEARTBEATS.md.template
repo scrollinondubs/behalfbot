@@ -644,6 +644,37 @@ dedupe_key: .items | map({thread_id, updated_at})
 
 ---
 
+## disk-space (chassis-shipped, default-on)
+
+Alerts when the root filesystem is over 85% full. On a single-disk box that
+filesystem holds the docker images, Postgres, Vaultwarden and everything else,
+so a full disk takes the database down and blocks the next image update. The
+gather is `gather-local-health.sh --disk-only` (a `df` call, no model); on a
+fire the agent finds the biggest consumers and posts one message to the
+primary channel with a proposed fix. It never deletes anything itself.
+
+Inside the container `/` is the overlay root, which reports the docker data
+root's filesystem: on a single-disk Linux box, the host root disk. Set
+`DISK_PATH` in the install's env to watch another mount. The dedup key is
+`level` (`warn` over 85%, `critical` at 95%), not the percent, which ticks up
+every few minutes on a filling disk: a box that stays at `warn` re-alerts
+every 12h, and crossing into `critical` alerts at once.
+
+```yaml
+schedule: every 30m
+gather: state/chassis-root/scripts/gather-local-health.sh --disk-only
+condition: threshold count > 0
+prompt: state/chassis-root/scheduled-tasks/disk-space-prompt.md
+model: sonnet
+budget: 1
+criticality: critical
+max_fires_per_day: 4
+realert_after: 12h
+dedupe_key: .level
+```
+
+---
+
 ## Active heartbeats
 
 <!--

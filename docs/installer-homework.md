@@ -13,6 +13,12 @@ day and the install is 30-45 minutes. Do it during, and it is an afternoon.
 ## 1. Machine
 
 - A Linux box (Ubuntu 22.04+ recommended) or a Mac. 8GB RAM is the realistic floor.
+- **80 GB of disk or more** for a baked install (one that builds its own image on
+  the chassis base). The images, one rollback, an update's build cache (about 8 GB
+  while it runs), Postgres and Vaultwarden share that disk. 40 GB is too small:
+  updates stop building. On Hetzner, take the CX32 class or larger, or attach a
+  volume and keep docker's image storage on it. `bootstrap.sh` warns when the disk is under 80 GB. Details:
+  `docs/containerization.md`, "Updating a baked install".
 - Docker + Docker Compose installed and working as your user, not just as root.
 - Tailscale installed, node joined, shared with whoever is helping you install.
 - **Tailscale key expiry disabled on this node.** See below. Do it the day you

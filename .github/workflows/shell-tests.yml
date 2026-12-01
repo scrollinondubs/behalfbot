@@ -87,6 +87,13 @@ on:
       - 'chassis/scheduled-tasks/operator-inbox-prompt.md'
       - 'chassis/scheduled-tasks/github-notifications-prompt.md'
       - 'chassis/scheduled-tasks/tests/test_default_heartbeats.sh'
+      - 'chassis/scripts/_baked-image.sh'
+      - 'chassis/scripts/baked-image-update.sh'
+      - 'chassis/scripts/check-disk-floor.sh'
+      - 'chassis/scripts/test-baked-image-update.sh'
+      - 'chassis/scripts/gather-local-health.sh'
+      - 'chassis/scripts/test-gather-local-health.sh'
+      - 'chassis/scheduled-tasks/disk-space-prompt.md'
       - '.github/workflows/shell-tests.yml'
   push:
     branches: [main]
@@ -167,6 +174,13 @@ on:
       - 'chassis/scheduled-tasks/operator-inbox-prompt.md'
       - 'chassis/scheduled-tasks/github-notifications-prompt.md'
       - 'chassis/scheduled-tasks/tests/test_default_heartbeats.sh'
+      - 'chassis/scripts/_baked-image.sh'
+      - 'chassis/scripts/baked-image-update.sh'
+      - 'chassis/scripts/check-disk-floor.sh'
+      - 'chassis/scripts/test-baked-image-update.sh'
+      - 'chassis/scripts/gather-local-health.sh'
+      - 'chassis/scripts/test-gather-local-health.sh'
+      - 'chassis/scheduled-tasks/disk-space-prompt.md'
       - '.github/workflows/shell-tests.yml'
   workflow_dispatch:
 
@@ -193,13 +207,27 @@ jobs:
       # and the token never reaches argv or the output.
       - run: bash chassis/scripts/test-github-notifications.sh
 
+  baked-image-update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # A 38 GB baked install could not build its update because rollback
+      # images piled up forever. Stubs docker, df and compose: proves the
+      # pre-flight refuses before touching anything, --prune-rollbacks frees
+      # room, exactly one rollback survives a healthy swap, a failed health
+      # gate rolls back and removes nothing, and the 80 GB floor warns.
+      - run: bash chassis/scripts/test-baked-image-update.sh
+      # The disk-space heartbeat's gather (--disk-only), with df stubbed.
+      - run: bash chassis/scripts/test-gather-local-health.sh
+
   default-heartbeats:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # The template blocks for operator-inbox and github-notifications parse
-      # through the dispatcher's own parser, resolve their paths, and run end
-      # to end over real dispatcher ticks with claude stubbed.
+      # The template blocks for operator-inbox, github-notifications and
+      # disk-space parse through the dispatcher's own parser, resolve their
+      # paths, and run end to end over real dispatcher ticks with claude
+      # stubbed.
       - name: Install zsh
         run: sudo apt-get update && sudo apt-get install -y zsh
       - run: zsh chassis/scheduled-tasks/tests/test_default_heartbeats.sh
@@ -653,6 +681,8 @@ jobs:
           bash:chassis/scripts/test-credential-expiry.sh
           bash:chassis/scripts/test-claude-oauth-bridge-alert.sh
           bash:chassis/scripts/test-alert-transport.sh
+          bash:chassis/scripts/test-baked-image-update.sh
+          bash:chassis/scripts/test-gather-local-health.sh
           bash:plugins/dating/tests/test-emulator-state.sh
           bash:plugins/dating/tests/test-swipe-host-control-flags.sh
           bash:plugins/dating/tests/test-swipe-host-session-lifecycle.sh

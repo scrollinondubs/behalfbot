@@ -167,6 +167,18 @@ validate_environment() {
         exit 2
     fi
 
+    # Sizing floor for baked installs. Warn only: an under-floor box still
+    # installs, it just cannot take image updates for long.
+    local floor_script="$CHASSIS_HOME/chassis/scripts/check-disk-floor.sh"
+    if [[ -f "$floor_script" ]]; then
+        local floor_out
+        if floor_out=$(bash "$floor_script" 2>&1); then
+            log "  $floor_out"
+        else
+            while IFS= read -r line; do log "  $line"; done <<< "$floor_out"
+        fi
+    fi
+
     log "✓ environment OK"
     log "  CHASSIS_HOME  (chassis tree)    : $CHASSIS_HOME"
     log "  CUSTOMER_HOME (customer state)  : $CUSTOMER_HOME"

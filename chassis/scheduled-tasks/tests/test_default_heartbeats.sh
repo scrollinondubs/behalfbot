@@ -1,6 +1,6 @@
 #!/bin/zsh
-# Template-parse and end-to-end coverage for the two chassis default-on
-# heartbeats added together: `operator-inbox` and `github-notifications`.
+# Template-parse and end-to-end coverage for chassis default-on heartbeats:
+# `operator-inbox`, `github-notifications` and `disk-space`.
 #
 # Part A sources the dispatcher (DISPATCHER_TEST_SOURCE=1) against a copy of
 # HEARTBEATS.md.template laid out the way a container install sees it, with
@@ -54,7 +54,7 @@ cp "$TEMPLATE" "$A_HOME/HEARTBEATS.md"
     # main() word-splits this list (heartbeats=($(list_heartbeats))), so the
     # name is the heading's first word, as get_config_field reads it.
     names=$(list_heartbeats | tr ' ' '\n')
-    for hb in operator-inbox github-notifications; do
+    for hb in operator-inbox github-notifications disk-space; do
         print -r -- "$names" | grep -qx "$hb" && ok || fail "list_heartbeats does not find $hb"
         for field in schedule condition prompt model budget criticality max_fires_per_day realert_after dedupe_key; do
             [[ -n "$(get_config_field "$hb" "$field")" ]] && ok || fail "$hb: field $field does not parse"
@@ -87,6 +87,15 @@ cp "$TEMPLATE" "$A_HOME/HEARTBEATS.md"
     [[ -n "$h1" && "$h1" == "$h1b" ]] && ok || fail "github-notifications fingerprint must ignore titles"
     [[ "$h1" != "$h2" ]] && ok || fail "github-notifications fingerprint must change on new thread activity"
 
+    d87='{"count":1,"issues":["disk_87pct"],"disk_pct":87,"disk_free_gb":5.1,"disk_path":"/","level":"warn"}'
+    d89='{"count":1,"issues":["disk_89pct"],"disk_pct":89,"disk_free_gb":4.2,"disk_path":"/","level":"warn"}'
+    d96='{"count":1,"issues":["disk_96pct"],"disk_pct":96,"disk_free_gb":1.5,"disk_path":"/","level":"critical"}'
+    k87=$(heartbeat_fingerprint disk-space "threshold count > 0" "$d87")
+    k89=$(heartbeat_fingerprint disk-space "threshold count > 0" "$d89")
+    k96=$(heartbeat_fingerprint disk-space "threshold count > 0" "$d96")
+    [[ -n "$k87" && "$k87" == "$k89" ]] && ok || fail "disk-space fingerprint must not tick with the percent"
+    [[ "$k87" != "$k96" ]] && ok || fail "disk-space fingerprint must change when the level goes critical"
+
     print "CASES=$CASES FAIL=$FAIL" > "$A_HOME/result"
 )
 eval "$(cat "$A_HOME/result" 2>/dev/null || echo 'FAIL=1')"
@@ -96,7 +105,7 @@ eval "$(cat "$A_HOME/result" 2>/dev/null || echo 'FAIL=1')"
 if CHASSIS_HOME="$A_HOME" bash "$CHASSIS_TREE/scripts/validate-heartbeats.sh" "$A_HOME/HEARTBEATS.md" >"$TMP_HOME/validate.out" 2>&1; then
     ok
 else
-    if grep -E 'operator-inbox|github-notifications' "$TMP_HOME/validate.out"; then
+    if grep -E 'operator-inbox|github-notifications|disk-space' "$TMP_HOME/validate.out"; then
         fail "validate-heartbeats.sh flags a new block"
     else
         ok
@@ -111,9 +120,9 @@ mkdir -p "$B_HOME/state" "$B_HOME/scheduled-tasks" "$B_HOME/logs/scheduled" \
          "$B_HOME/logs/telemetry" "$B_HOME/bin"
 ln -s "$CHASSIS_TREE" "$B_HOME/state/chassis-root"
 
-# The two blocks exactly as the template ships them, every tick due.
+# The blocks exactly as the template ships them, every tick due.
 awk '
-    /^## (operator-inbox|github-notifications) / { keep = 1; print; next }
+    /^## (operator-inbox|github-notifications|disk-space) / { keep = 1; print; next }
     /^## / { keep = 0 }
     keep
 ' "$TEMPLATE" | sed -E 's/^schedule: .*/schedule: every 0m/' > "$B_HOME/HEARTBEATS.md"
@@ -129,12 +138,24 @@ if grep -q '^# Operator inbox' <<<"$input"; then
     done
 elif grep -q '^# GitHub inbox' <<<"$input"; then
     echo github-notifications >> "$calls"
+elif grep -q '^# Disk space' <<<"$input"; then
+    echo disk-space >> "$calls"
 else
     echo unknown >> "$calls"
 fi
 printf '%s\n' '{"result":"handled","cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":10}}'
 STUB
 chmod +x "$B_HOME/bin/claude"
+
+# df stub: usage comes from $B_HOME/df-pct, so the host's real disk never
+# decides whether disk-space fires.
+echo 40 > "$B_HOME/df-pct"
+cat > "$B_HOME/bin/df" <<STUB
+#!/bin/bash
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/sda1 39845888 0 4928307 \$(cat "$B_HOME/df-pct")% /"
+STUB
+chmod +x "$B_HOME/bin/df"
 
 tick() {
     env -u GITHUB_PAT PATH="$B_HOME/bin:$PATH" CHASSIS_HOME="$B_HOME" CUSTOMER_HOME="$B_HOME" \
@@ -160,11 +181,23 @@ assert_true "[[ ! -e '$B_HOME/inbox/operator/$MSG_ID.md' ]]" "the handled messag
 tick
 assert_eq "$(calls operator-inbox)" "1" "the next tick is quiet: nothing delivered twice"
 assert_eq "$(calls github-notifications)" "0" "github-notifications stays silent without a token"
+assert_eq "$(calls disk-space)" "0" "disk-space stays silent at 40%"
 assert_eq "$(calls unknown)" "0" "no other prompt fired"
+
+echo 91 > "$B_HOME/df-pct"
+tick
+assert_eq "$(calls disk-space)" "1" "disk over 85% fires disk-space once"
+echo 92 > "$B_HOME/df-pct"
+tick
+assert_eq "$(calls disk-space)" "1" "a percent tick at the same level does not re-alert"
+echo 97 > "$B_HOME/df-pct"
+tick
+assert_eq "$(calls disk-space)" "2" "crossing into critical alerts at once"
 
 LOG="$B_HOME/logs/scheduled/$(date +%Y-%m-%d)-dispatcher.log"
 assert_true "grep -q 'FIRE operator-inbox' '$LOG'" "dispatcher log records the operator-inbox fire"
-assert_true "! grep -q 'ERROR operator-inbox\|ERROR github-notifications' '$LOG'" "no gather or prompt errors in the dispatcher log"
+assert_true "grep -q 'FIRE disk-space' '$LOG'" "dispatcher log records the disk-space fire"
+assert_true "! grep -q 'ERROR operator-inbox\|ERROR github-notifications\|ERROR disk-space' '$LOG'" "no gather or prompt errors in the dispatcher log"
 
 if [[ $FAIL -eq 0 ]]; then
     echo "test_default_heartbeats: all $CASES cases passed"

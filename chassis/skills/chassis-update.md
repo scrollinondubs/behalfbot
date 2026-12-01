@@ -97,6 +97,7 @@ A drift apply reports the same version on both sides of the arrow. That is corre
 - **Run from the right working directory.** The apply script reads `$CHASSIS_HOME` from env; ensure it's set before invoking. In containerized installs, `$CHASSIS_HOME` is set by the dispatcher.
 - **Post output to alerts channel, not primary.** This is ops chatter, not principal-facing conversation. Use `bash "$CHASSIS_ROOT/scripts/alert-post.sh" alerts @<file>`, which posts to `DISCORD_ALERTS_CHANNEL_ID` by default and honours `CHASSIS_ALERT_TRANSPORT`.
 - **Don't echo the changelog.** Operator can click the link in the original notification.
+- **Baked installs need an image rebuild.** On an install that runs its own image (`mode: baked` in `chassis-root.state.json`, no live tree mounted), `chassis-update.sh` updates the clone but not the code the container runs. Say so in the report and point the operator at `chassis/scripts/baked-image-update.sh`, which runs on the host as the install user (`docs/containerization.md`, "Updating a baked install"). Do not run it from inside the container.
 
 ## Out of scope
 
