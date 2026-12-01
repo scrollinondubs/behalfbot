@@ -139,12 +139,30 @@ naming a new one with its domain; the contact is optional and can be attached
 later. Organisations are deduplicated on their domain (lowercase, no `www`).
 A contact's page links them to an organisation.
 
+A target is a deal, and a deal can have several contacts, each with a
+**role** in that deal: `champion`, `decision_maker`, `budget_owner`,
+`technical` (IT), `gatekeeper`, `finance` (accounting), `legal`, `user` or
+`other`, plus free-text notes. The pipeline row shows them as chips, the
+primary outlined. **Contacts** on the row opens the deal page at
+`/crm/lists/<id>/targets/<member>`: change a role or its notes, make someone
+the primary, take them off the deal (they stay in Contacts), or add a contact
+already at the organisation (or any other contact) or a new one, which is
+saved at the deal's organisation. The primary is who outreach writes to by
+default. The role lives on the deal, not the person, so the same contact can
+be the champion on one deal and the accountant on another; their own page
+lists each deal with the role they hold in it.
+
 State changes are POST with the same origin check as TripWires. Mounted on
 every install.
 
 Data lives in the chassis Postgres, tables `crm_contacts`, `crm_lists` and
 `crm_memberships` (`chassis/db/migrations/003_crm.sql`), plus `crm_orgs` and
-`crm_suppressions` (`004_crm_pipeline.sql`). `crm_suppressions` is the
+`crm_suppressions` (`004_crm_pipeline.sql`), and `crm_deal_contacts`
+(`005_crm_deal_contacts.sql`), which links contacts to a membership with a
+role, notes and an `is_primary` flag. `crm_memberships.contact_id` stays the
+deal's primary contact; triggers keep it and the flag in step whichever one a
+writer sets, and deleting a deal's primary contact hands the deal to its next
+contact instead of deleting it. `crm_suppressions` is the
 do-not-contact list (an address, or a whole domain, with a reason) that
 outreach tools check before they draft anything; `Store.suppress` and
 `Store.suppressed` read and write it. The dashboard runs on

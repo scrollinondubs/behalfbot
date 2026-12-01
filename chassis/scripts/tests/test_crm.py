@@ -78,6 +78,20 @@ class Cleaning(unittest.TestCase):
                          (5, 5, 1, 6))
 
 
+class DealContactCleaning(unittest.TestCase):
+    def test_role_defaults_to_other_and_takes_spaces_or_dashes(self) -> None:
+        self.assertEqual(crm.clean_role(""), "other")
+        self.assertEqual(crm.clean_role("Decision maker"), "decision_maker")
+        self.assertEqual(crm.clean_role("budget-owner"), "budget_owner")
+        with self.assertRaises(crm.CrmError):
+            crm.clean_role("ceo")
+
+    def test_partial_keeps_only_sent_fields(self) -> None:
+        self.assertEqual(crm.clean_deal_contact({"role": "gatekeeper", "notes": " screens calls "}),
+                         {"role": "gatekeeper", "notes": "screens calls"})
+        self.assertEqual(crm.clean_deal_contact({"notes": ""}, partial=True), {"notes": None})
+
+
 class PipelineCleaning(unittest.TestCase):
     def test_stages_parse_in_order_and_blank_means_an_event_list(self) -> None:
         self.assertEqual(crm.clean_stages(" Researching, drafted\nsent ,"), ["researching", "drafted", "sent"])
@@ -257,7 +271,9 @@ class MemoryStore(crm.Store):
         self.m: dict[tuple[int, int], dict] = {}
         self.o: dict[int, dict] = {}
         self.t: dict[int, dict] = {}
+        self.dc: dict[tuple[int, int], dict] = {}
         self.ids = itertools.count(1)
+        self.tick = itertools.count(1)
 
     def contacts(self, q="", limit=1000, offset=0):
         out = [{**c, "list_count": sum(1 for (_, cid) in self.m if cid == c["id"])} for c in self.c.values()
@@ -350,6 +366,19 @@ class MemoryStore(crm.Store):
         self.c[contact_id]["org_id"] = org_id
         return True
 
+    def _sync_primary(self, mid):
+        """What the 005 trigger does when crm_memberships.contact_id changes."""
+        cid = self.t[mid]["contact_id"]
+        for (m2, c2), d in self.dc.items():
+            if m2 == mid:
+                d["is_primary"] = c2 == cid
+        if cid is not None and (mid, cid) not in self.dc:
+            self.dc[(mid, cid)] = {"role": "other", "notes": None, "is_primary": True, "order": next(self.tick)}
+
+    def _taken(self, list_id, contact_id, mid):
+        return any(t["list_id"] == list_id and t["contact_id"] == contact_id and m2 != mid
+                   for m2, t in self.t.items())
+
     def add_target(self, list_id, org_id, contact_id, fields, raw_source=None):
         for t in self.t.values():
             if t["list_id"] == list_id and ((org_id and t["org_id"] == org_id)
@@ -357,13 +386,79 @@ class MemoryStore(crm.Store):
                 return None
         mid = next(self.ids)
         self.t[mid] = {"list_id": list_id, "org_id": org_id, "contact_id": contact_id, **fields}
+        self._sync_primary(mid)
         return mid
 
     def update_target(self, list_id, member_id, fields):
         t = self.t.get(member_id)
         if not t or t["list_id"] != list_id:
             return False
+        if "contact_id" in fields and fields["contact_id"] and self._taken(list_id, fields["contact_id"], member_id):
+            raise crm.CrmError("that change conflicts with the data already stored")
         t.update(fields)
+        if "contact_id" in fields:
+            self._sync_primary(member_id)
+        return True
+
+    def member(self, member_id):
+        t = self.t.get(member_id)
+        return {**t, "member_id": member_id} if t else None
+
+    def deal_contacts(self, member_id):
+        rows = [{"member_id": mid, "contact_id": cid, "name": self.c[cid]["name"], "email": self.c[cid].get("email"),
+                 "phone": self.c[cid].get("phone"), "org_id": self.c[cid].get("org_id"), **d}
+                for (mid, cid), d in self.dc.items() if mid == member_id and cid in self.c]
+        return sorted(rows, key=lambda r: (not r["is_primary"], r["order"]))
+
+    def deal_contacts_on_list(self, list_id):
+        return {mid: self.deal_contacts(mid) for mid, t in self.t.items()
+                if t["list_id"] == list_id and self.deal_contacts(mid)}
+
+    def add_deal_contact(self, member_id, contact_id, fields):
+        if (member_id, contact_id) in self.dc:
+            return False
+        self.dc[(member_id, contact_id)] = {"role": fields.get("role") or "other", "notes": fields.get("notes"),
+                                            "is_primary": False, "order": next(self.tick)}
+        t = self.t[member_id]
+        if t["contact_id"] is None and not self._taken(t["list_id"], contact_id, member_id):
+            t["contact_id"] = contact_id
+            self._sync_primary(member_id)
+        return True
+
+    def add_new_deal_contact(self, member_id, contact, fields):
+        cid = self.add_contact(contact)
+        self.c[cid]["org_id"] = self.t[member_id]["org_id"]
+        self.add_deal_contact(member_id, cid, fields)
+        return cid
+
+    def update_deal_contact(self, member_id, contact_id, fields):
+        d = self.dc.get((member_id, contact_id))
+        if d is None:
+            return False
+        d.update({k: v for k, v in fields.items() if k in ("role", "notes")})
+        return True
+
+    def set_primary(self, member_id, contact_id):
+        if (member_id, contact_id) not in self.dc:
+            return False
+        if self._taken(self.t[member_id]["list_id"], contact_id, member_id):
+            raise crm.CrmError("that contact is already the primary of another deal on this list")
+        self.t[member_id]["contact_id"] = contact_id
+        self._sync_primary(member_id)
+        return True
+
+    def remove_deal_contact(self, member_id, contact_id):
+        if (member_id, contact_id) not in self.dc:
+            return False
+        t = self.t[member_id]
+        if t["contact_id"] == contact_id:
+            rest = [r["contact_id"] for r in sorted(self.deal_contacts(member_id), key=lambda r: r["order"])
+                    if r["contact_id"] != contact_id and not self._taken(t["list_id"], r["contact_id"], member_id)]
+            if not rest and t["org_id"] is None:
+                raise crm.CrmError("this deal has no organisation, so it needs a contact; add another first")
+            t["contact_id"] = rest[0] if rest else None
+            self._sync_primary(member_id)
+        del self.dc[(member_id, contact_id)]
         return True
 
     def remove_target(self, list_id, member_id):
@@ -656,6 +751,118 @@ class PipelineTab(TabBase):
                 got = self.client.post(path, data={}, headers={"origin": "https://evil.example"})
                 self.assertEqual(got.status_code, 403)
 
+@unittest.skipUnless(HAVE_FASTAPI, "needs fastapi and httpx")
+class DealContactsTab(TabBase):
+    def deal(self) -> tuple[int, int, int, int]:
+        lid = int(self.post("/crm/lists", {"name": "Bizdev", "stages": ", ".join(crm.DEFAULT_STAGES)})
+                  .headers["location"].rsplit("/", 1)[1])
+        oid = self.store.add_org(crm.clean_org({"name": "Acme", "domain": "acme.example"}))
+        ana = self.store.add_contact(crm.clean_contact({"name": "Ana", "email": "ana@acme.example"}))
+        self.store.set_contact_org(ana, oid)
+        self.assertEqual(self.post(f"/crm/lists/{lid}/targets", {"org_id": str(oid), "contact_id": str(ana),
+                                                                 "contact_role": "champion"}).status_code, 303)
+        return lid, next(iter(self.store.t)), oid, ana
+
+    def test_add_target_with_a_role_shows_a_chip_and_links_the_deal_page(self) -> None:
+        lid, mid, _, ana = self.deal()
+        self.assertEqual(self.store.dc[(mid, ana)]["role"], "champion")
+        page = self.client.get(f"/crm/lists/{lid}").text
+        self.assertIn('class="crm-chip crm-primary"', page)
+        self.assertIn('<span class="crm-role">champion</span>', page)
+        self.assertIn(f'href="/crm/lists/{lid}/targets/{mid}">Contacts (1)</a>', page)
+        self.assertNotIn('name="contact_id" form=', page)
+
+    def test_add_existing_and_new_contacts_with_roles(self) -> None:
+        lid, mid, oid, ana = self.deal()
+        bo = self.store.add_contact(crm.clean_contact({"name": "Bo", "email": "bo@acme.example"}))
+        self.store.set_contact_org(bo, oid)
+        elsewhere = self.store.add_contact(crm.clean_contact({"name": "Cy"}))
+        page = self.client.get(f"/crm/lists/{lid}/targets/{mid}").text
+        self.assertIn("Someone already at Acme", page)
+        at_org = page.split("<optgroup")[0].split("New contact (fill in below)")[1]
+        self.assertIn("Bo (bo@acme.example)", at_org)
+        self.assertNotIn(">Cy<", at_org)
+        r = self.post(f"/crm/lists/{lid}/targets/{mid}/contacts", {"contact_id": str(bo), "role": "gatekeeper",
+                                                                   "notes": "screens the inbox"})
+        self.assertEqual((r.status_code, r.headers["location"]), (303, f"/crm/lists/{lid}/targets/{mid}"))
+        r = self.post(f"/crm/lists/{lid}/targets/{mid}/contacts", {"contact_id": "", "name": "Dee",
+                                                                   "email": "dee@acme.example",
+                                                                   "role": "technical", "notes": "Director of IT"})
+        self.assertEqual(r.status_code, 303)
+        dee = next(cid for cid, c in self.store.c.items() if c["name"] == "Dee")
+        self.assertEqual(self.store.c[dee]["org_id"], oid)
+        roles = {c["name"]: (c["role"], c["is_primary"]) for c in self.store.deal_contacts(mid)}
+        self.assertEqual(roles, {"Ana": ("champion", True), "Bo": ("gatekeeper", False), "Dee": ("technical", False)})
+        page = self.client.get(f"/crm/lists/{lid}/targets/{mid}").text
+        self.assertIn("Director of IT", page)
+        self.assertIn("Cy", page)
+        self.assertIn("Contacts (3)", self.client.get(f"/crm/lists/{lid}").text)
+        self.assertNotIn(elsewhere, {c["contact_id"] for c in self.store.deal_contacts(mid)})
+
+    def test_bad_adds_are_refused_and_keep_what_was_typed(self) -> None:
+        lid, mid, _, ana = self.deal()
+        dup = self.post(f"/crm/lists/{lid}/targets/{mid}/contacts", {"contact_id": str(ana)})
+        self.assertEqual(dup.status_code, 400)
+        self.assertIn("already on this deal", dup.text)
+        bad = self.post(f"/crm/lists/{lid}/targets/{mid}/contacts", {"name": "Eve", "email": "eve@acme.example",
+                                                                     "role": "ceo"})
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("role must be one of", bad.text)
+        self.assertIn('value="eve@acme.example"', bad.text)
+        self.assertEqual(self.post(f"/crm/lists/{lid}/targets/{mid}/contacts", {}).status_code, 400)
+        self.assertEqual(self.post(f"/crm/lists/{lid}/targets/{mid}/contacts", {"contact_id": "999"}).status_code, 400)
+        self.assertEqual(self.client.get(f"/crm/lists/{lid}/targets/999").status_code, 404)
+        other = int(self.post("/crm/lists", {"name": "Other", "stages": "a, b"}).headers["location"].rsplit("/", 1)[1])
+        self.assertEqual(self.client.get(f"/crm/lists/{other}/targets/{mid}").status_code, 404)
+
+    def test_change_role_set_primary_and_remove(self) -> None:
+        lid, mid, oid, ana = self.deal()
+        bo = self.store.add_new_deal_contact(mid, crm.clean_contact({"name": "Bo"}), {"role": "finance"})
+        self.assertEqual(self.post(f"/crm/lists/{lid}/targets/{mid}/contacts/{bo}",
+                                   {"role": "budget_owner", "notes": "the accountant"}).status_code, 303)
+        self.assertEqual((self.store.dc[(mid, bo)]["role"], self.store.dc[(mid, bo)]["notes"]),
+                         ("budget_owner", "the accountant"))
+        self.assertEqual(self.post(f"/crm/lists/{lid}/targets/{mid}/contacts/{bo}", {"role": "boss"}).status_code, 400)
+        self.assertEqual(self.post(f"/crm/lists/{lid}/targets/{mid}/contacts/{bo}/primary", {}).status_code, 303)
+        self.assertEqual(self.store.t[mid]["contact_id"], bo)
+        self.assertEqual([c["contact_id"] for c in self.store.deal_contacts(mid) if c["is_primary"]], [bo])
+        self.assertEqual(self.post(f"/crm/lists/{lid}/targets/{mid}/contacts/{bo}/remove", {}).status_code, 303)
+        self.assertEqual(self.store.t[mid]["contact_id"], ana)
+        self.assertEqual(self.post(f"/crm/lists/{lid}/targets/{mid}/contacts/{ana}/remove", {}).status_code, 303)
+        self.assertIsNone(self.store.t[mid]["contact_id"])
+        self.assertIn(ana, self.store.c)
+        self.assertEqual(self.post(f"/crm/lists/{lid}/targets/{mid}/contacts/{ana}/remove", {}).status_code, 404)
+        self.assertIn("No contacts on this deal yet", self.client.get(f"/crm/lists/{lid}/targets/{mid}").text)
+
+    def test_a_deal_without_an_org_keeps_its_last_contact(self) -> None:
+        lid = int(self.post("/crm/lists", {"name": "People", "stages": "a, b"}).headers["location"].rsplit("/", 1)[1])
+        ana = self.store.add_contact(crm.clean_contact({"name": "Ana"}))
+        self.post(f"/crm/lists/{lid}/targets", {"contact_id": str(ana)})
+        mid = next(iter(self.store.t))
+        r = self.post(f"/crm/lists/{lid}/targets/{mid}/contacts/{ana}/remove", {})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("needs a contact", r.text)
+        self.assertEqual(self.store.t[mid]["contact_id"], ana)
+
+    def test_names_and_notes_are_escaped(self) -> None:
+        lid, mid, _, _ = self.deal()
+        self.post(f"/crm/lists/{lid}/targets/{mid}/contacts", {"name": "<img src=x onerror=1>", "notes": "<b>hi</b>"})
+        for path in (f"/crm/lists/{lid}/targets/{mid}", f"/crm/lists/{lid}"):
+            with self.subTest(path):
+                page = self.client.get(path).text
+                self.assertNotIn("<img src=x", page)
+                self.assertNotIn("<b>hi</b>", page)
+
+    def test_deal_contact_posts_need_our_origin(self) -> None:
+        lid, mid, _, ana = self.deal()
+        base = f"/crm/lists/{lid}/targets/{mid}/contacts"
+        for path in (base, f"{base}/{ana}", f"{base}/{ana}/primary", f"{base}/{ana}/remove"):
+            with self.subTest(path):
+                got = self.client.post(path, data={"role": "legal"}, headers={"origin": "https://evil.example"})
+                self.assertEqual(got.status_code, 403)
+        self.assertEqual(self.store.dc[(mid, ana)]["role"], "champion")
+
+
 @unittest.skipUnless(HAVE_FASTAPI and HAVE_MULTIPART, "needs fastapi, httpx and python-multipart")
 class Import(TabBase):
     """Upload a contacts export, preview the dry run, confirm, through the tab."""
@@ -851,15 +1058,25 @@ class Postgres(TabBase):
         from chassis.db.connection import connect
         from chassis.db.migrate import apply_migrations
         with connect(dsn=PG_DSN) as conn:
-            conn.execute("DROP TABLE IF EXISTS crm_suppressions, crm_memberships, crm_lists, crm_contacts, crm_orgs")
+            conn.execute("DROP TABLE IF EXISTS crm_deal_contacts, crm_suppressions, crm_memberships, crm_lists, "
+                         "crm_contacts, crm_orgs")
             if conn.execute("SELECT to_regclass('chassis_schema_migrations')").fetchone()[0]:
-                conn.execute("DELETE FROM chassis_schema_migrations WHERE name IN ('003_crm.sql', '004_crm_pipeline.sql')")
+                conn.execute("DELETE FROM chassis_schema_migrations WHERE name IN "
+                             "('003_crm.sql', '004_crm_pipeline.sql', '005_crm_deal_contacts.sql')")
             conn.commit()
             cls.applied = apply_migrations(conn)
 
     def make_store(self):
         from chassis.db.connection import connect
         return crm.Store(lambda: connect(dsn=PG_DSN, dict_rows=True))
+
+    def setUp(self) -> None:
+        super().setUp()
+        from chassis.db.connection import connect
+        with connect(dsn=PG_DSN) as conn:
+            conn.execute("TRUNCATE crm_deal_contacts, crm_suppressions, crm_memberships, crm_lists, crm_contacts, "
+                         "crm_orgs")
+            conn.commit()
 
     def test_migration_applied_and_reruns_as_a_no_op(self) -> None:
         from chassis.db.connection import connect
@@ -972,6 +1189,98 @@ class Postgres(TabBase):
         self.assertEqual(n, 1)
 
 
+    def deal(self, s: crm.Store) -> tuple[int, int, int, int]:
+        lid = s.add_list(crm.clean_list({"name": "Deals", "stages": "open, won"}))
+        oid = s.add_org(crm.clean_org({"name": "Acme", "domain": f"acme{lid}.example"}))
+        ana = s.add_contact(crm.clean_contact({"name": "Ana", "email": f"ana@acme{lid}.example"}))
+        mid = s.add_target(lid, oid, ana, crm.clean_target({}, ["open", "won"]))
+        return lid, oid, ana, mid
+
+    def test_deal_contacts_round_trip_through_the_real_store(self) -> None:
+        s = self.store
+        lid, oid, ana, mid = self.deal(s)
+        self.assertEqual([(c["contact_id"], c["role"], c["is_primary"]) for c in s.deal_contacts(mid)],
+                         [(ana, "other", True)])
+        self.assertTrue(s.update_deal_contact(mid, ana, {"role": "champion"}))
+        bo = s.add_new_deal_contact(mid, crm.clean_contact({"name": "Bo", "email": "bo@example.org"}),
+                                    {"role": "gatekeeper", "notes": "front desk"})
+        self.assertEqual(s.contact(bo)["org_id"], oid)
+        cy = s.add_contact(crm.clean_contact({"name": "Cy"}))
+        self.assertTrue(s.add_deal_contact(mid, cy, {"role": "finance"}))
+        self.assertFalse(s.add_deal_contact(mid, cy, {"role": "legal"}))
+        rows = s.deal_contacts(mid)
+        self.assertEqual([(c["name"], c["role"], c["is_primary"]) for c in rows],
+                         [("Ana", "champion", True), ("Bo", "gatekeeper", False), ("Cy", "finance", False)])
+        self.assertEqual(len(s.deal_contacts_on_list(lid)[mid]), 3)
+        self.assertTrue(s.set_primary(mid, bo))
+        self.assertEqual(s.member(mid)["contact_id"], bo)
+        self.assertEqual([c["name"] for c in s.deal_contacts(mid) if c["is_primary"]], ["Bo"])
+        self.assertFalse(s.set_primary(mid, s.add_contact(crm.clean_contact({"name": "Not on it"}))))
+        self.assertTrue(s.remove_deal_contact(mid, bo))
+        self.assertEqual(s.member(mid)["contact_id"], ana)
+        self.assertEqual({c["name"] for c in s.deal_contacts(mid)}, {"Ana", "Cy"})
+        self.assertEqual(s.memberships_of(cy)[0]["role"], "finance")
+        self.assertEqual(s.contacts("Cy")[0]["list_count"], 1)
+        with self.assertRaises(crm.CrmError):  # the CHECK on role
+            s.update_deal_contact(mid, cy, {"role": "ceo"})
+        self.assertTrue(s.remove_deal_contact(mid, ana))
+        self.assertTrue(s.remove_deal_contact(mid, cy))
+        self.assertIsNone(s.member(mid)["contact_id"])
+        self.assertTrue(s.add_deal_contact(mid, cy, {"role": "finance"}))
+        self.assertEqual(s.member(mid)["contact_id"], cy, "the first contact on a deal with none becomes primary")
+
+    def test_old_writers_of_contact_id_keep_the_primary_in_step(self) -> None:
+        s = self.store
+        lid, oid, ana, mid = self.deal(s)
+        bo = s.add_contact(crm.clean_contact({"name": "Bo"}))
+        self.assertTrue(s.update_target(lid, mid, {"contact_id": bo}))
+        got = {c["name"]: c["is_primary"] for c in s.deal_contacts(mid)}
+        self.assertEqual(got, {"Ana": False, "Bo": True})
+        self.assertTrue(s.update_target(lid, mid, {"contact_id": None}))
+        self.assertEqual([c["is_primary"] for c in s.deal_contacts(mid)], [False, False])
+        with self.assertRaises(crm.CrmError):  # one primary per deal
+            s._run(lambda cur: cur.execute("UPDATE crm_deal_contacts SET is_primary = TRUE WHERE membership_id = %s",
+                                           (mid,)))
+
+    def test_primary_cannot_be_the_primary_of_another_deal_on_the_list(self) -> None:
+        s = self.store
+        lid, oid, ana, mid = self.deal(s)
+        other = s.add_target(lid, s.add_org(crm.clean_org({"name": "Beta", "domain": f"beta{lid}.example"})), None,
+                             crm.clean_target({}, ["open", "won"]))
+        self.assertTrue(s.add_deal_contact(other, ana, {"role": "legal"}))
+        self.assertIsNone(s.member(other)["contact_id"])
+        with self.assertRaises(crm.CrmError):
+            s.set_primary(other, ana)
+
+    def test_deleting_the_primary_contact_keeps_the_deal(self) -> None:
+        s = self.store
+        lid, oid, ana, mid = self.deal(s)
+        bo = s.add_new_deal_contact(mid, crm.clean_contact({"name": "Bo"}), {"role": "technical"})
+        self.assertTrue(s.delete_contact(ana))
+        self.assertEqual(s.member(mid)["contact_id"], bo)
+        self.assertEqual([(c["name"], c["is_primary"]) for c in s.deal_contacts(mid)], [("Bo", True)])
+        self.assertTrue(s.delete_contact(bo))
+        self.assertIsNotNone(s.member(mid), "an org's deal outlives its last contact")
+        self.assertIsNone(s.member(mid)["contact_id"])
+        elist = s.add_list(crm.clean_list({"name": "Dinner"}))
+        cy = s.add_contact(crm.clean_contact({"name": "Cy"}))
+        s.add_member(elist, cy)
+        self.assertTrue(s.delete_contact(cy))
+        self.assertEqual(s.members(elist), [], "event lists still lose the person with the contact")
+
+    def test_005_runs_twice_on_its_own(self) -> None:
+        from chassis.db.connection import connect
+        from chassis.db.migrate import MIGRATIONS_DIR
+        sql = (MIGRATIONS_DIR / "005_crm_deal_contacts.sql").read_text()
+        with connect(dsn=PG_DSN) as conn:
+            conn.execute(sql)
+            conn.execute(sql)
+            conn.commit()
+            n = conn.execute("SELECT count(*) FROM pg_trigger WHERE tgname IN "
+                             "('crm_memberships_primary_sync', 'crm_contacts_handover')").fetchone()[0]
+        self.assertEqual(n, 2)
+
+
 @unittest.skipUnless(PG_DSN, "set CHASSIS_TEST_PG_DSN to a throwaway database")
 class FreshDatabase(unittest.TestCase):
     """Every migration on an empty database, and 004 over 003 data already in use.
@@ -1005,7 +1314,8 @@ class FreshDatabase(unittest.TestCase):
             self.assertEqual(apply_migrations(conn), [])
             tables = {r[0] for r in conn.execute(
                 "SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'crm_%'").fetchall()}
-        self.assertEqual(tables, {"crm_contacts", "crm_lists", "crm_memberships", "crm_orgs", "crm_suppressions"})
+        self.assertEqual(tables, {"crm_contacts", "crm_lists", "crm_memberships", "crm_orgs", "crm_suppressions",
+                                  "crm_deal_contacts"})
         self.store().check()
 
     def test_004_keeps_existing_event_lists(self) -> None:
@@ -1024,11 +1334,40 @@ class FreshDatabase(unittest.TestCase):
             conn.execute("INSERT INTO crm_memberships (list_id, contact_id, status, headcount) "
                          "VALUES (%s, %s, 'yes', 2)", (lid, cid))
             conn.commit()
-            self.assertEqual(apply_migrations(conn), ["004_crm_pipeline.sql"])
+            self.assertEqual(apply_migrations(conn), ["004_crm_pipeline.sql", "005_crm_deal_contacts.sql"])
         store = self.store()
         self.assertIsNone(store.get_list(lid)["stages"])
         m = store.members(lid)[0]
         self.assertEqual((m["name"], m["status"], m["headcount"], m["org_id"]), ("Ana", "yes", 2, None))
+        self.assertEqual([(c["contact_id"], c["role"], c["is_primary"]) for c in store.deal_contacts(m["member_id"])],
+                         [(cid, "other", True)])
+
+    def test_005_backfills_each_deal_s_contact_as_its_primary(self) -> None:
+        import shutil
+        from chassis.db.connection import connect
+        from chassis.db.migrate import MIGRATIONS_DIR, apply_migrations
+        with tempfile.TemporaryDirectory() as tmp:
+            for f in MIGRATIONS_DIR.glob("00[1234]_*.sql"):
+                shutil.copy(f, tmp)
+            with connect(dsn=self.dsn) as conn:
+                apply_migrations(conn, Path(tmp))
+        with connect(dsn=self.dsn) as conn:
+            lid = conn.execute("INSERT INTO crm_lists (name, stages) VALUES ('Bizdev', '{open,won}') "
+                               "RETURNING id").fetchone()[0]
+            oid = conn.execute("INSERT INTO crm_orgs (name, domain) VALUES ('Acme', 'acme.example') "
+                               "RETURNING id").fetchone()[0]
+            cid = conn.execute("INSERT INTO crm_contacts (name, org_id) VALUES ('Ana', %s) RETURNING id",
+                               (oid,)).fetchone()[0]
+            with_contact = conn.execute("INSERT INTO crm_memberships (list_id, org_id, contact_id, stage) "
+                                        "VALUES (%s, %s, %s, 'open') RETURNING id", (lid, oid, cid)).fetchone()[0]
+            oid2 = conn.execute("INSERT INTO crm_orgs (name) VALUES ('Beta') RETURNING id").fetchone()[0]
+            org_only = conn.execute("INSERT INTO crm_memberships (list_id, org_id, stage) VALUES (%s, %s, 'open') "
+                                    "RETURNING id", (lid, oid2)).fetchone()[0]
+            conn.commit()
+            self.assertEqual(apply_migrations(conn), ["005_crm_deal_contacts.sql"])
+            rows = conn.execute("SELECT membership_id, contact_id, role, is_primary FROM crm_deal_contacts").fetchall()
+        self.assertEqual(rows, [(with_contact, cid, "other", True)])
+        self.assertEqual(self.store().deal_contacts(org_only), [])
 
 
 if __name__ == "__main__":

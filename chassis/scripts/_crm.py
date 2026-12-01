@@ -9,6 +9,11 @@ targets: an organisation, a contact, or both, each with a stage, an owner and
 a dated next step. crm_suppressions is the do-not-contact list that outreach
 tools check before they draft anything.
 
+A target (a deal) can have several contacts, each with a role in that deal
+(005_crm_deal_contacts.sql). One of them is the primary, mirrored in
+crm_memberships.contact_id; set_primary changes it through that column and a
+trigger moves the flag.
+
 The dashboard tab (chassis/dashboard/core/crm.py) is the main caller; an
 install-side import script can use Store directly. Connection and DSN handling
 come from chassis.db, so the env vars are the ones it documents
@@ -38,6 +43,8 @@ ORG_FIELDS = ("name", "domain", "website", "notes")
 TARGET_FIELDS = ("stage", "owner", "next_step", "next_step_on", "notes")
 DEFAULT_STAGES = ("researching", "drafted", "sent", "replied", "meeting", "won", "lost", "paused")
 SUPPRESSION_REASONS = ("opt_out", "bounce", "complaint", "manual")
+DEAL_ROLES = ("champion", "decision_maker", "budget_owner", "technical", "gatekeeper", "finance", "legal",
+              "user", "other")
 MAX_STAGES = 20
 STAGE_RE = re.compile(r"^[a-z0-9][a-z0-9 _-]{0,39}$")
 DOMAIN_RE = re.compile(r"^(?=.{3,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
@@ -210,6 +217,21 @@ def summarize_stages(members: list[dict], stages: list[str] | tuple[str, ...]) -
     return {"counts": counts, "other": other, "total": len(members)}
 
 
+def clean_role(value: Any) -> str:
+    text = ("" if value is None else str(value)).strip().lower().replace(" ", "_").replace("-", "_")
+    if not text:
+        return "other"
+    if text not in DEAL_ROLES:
+        raise CrmError(f"role must be one of {', '.join(DEAL_ROLES)}")
+    return text
+
+
+def clean_deal_contact(form: dict, partial: bool = False) -> dict:
+    """Role and notes for a contact on a deal. partial keeps only the fields the form sent."""
+    out = {"role": clean_role(form.get("role")), "notes": _text(form.get("notes"), "Notes")}
+    return {k: v for k, v in out.items() if k in form} if partial else out
+
+
 def parse_id(value: Any, label: str = "id") -> int:
     try:
         n = int(str(value).strip())
@@ -286,7 +308,8 @@ class Store:
 
     def check(self) -> None:
         self._run(lambda cur: cur.execute(
-            "SELECT 1 FROM crm_contacts, crm_lists, crm_memberships, crm_orgs, crm_suppressions LIMIT 0"))
+            "SELECT 1 FROM crm_contacts, crm_lists, crm_memberships, crm_orgs, crm_suppressions, crm_deal_contacts "
+            "LIMIT 0"))
 
     # contacts
 
@@ -303,8 +326,8 @@ class Store:
 
         def go(cur):
             cur.execute(
-                "SELECT c.id, c.name, c.email, c.phone, c.whatsapp, c.notes, "
-                "(SELECT count(*) FROM crm_memberships m WHERE m.contact_id = c.id) AS list_count "
+                "SELECT c.id, c.name, c.email, c.phone, c.whatsapp, c.notes, c.org_id, "
+                "(SELECT count(*) FROM crm_deal_contacts d WHERE d.contact_id = c.id) AS list_count "
                 f"FROM crm_contacts c {where} ORDER BY lower(c.name), c.id LIMIT %s OFFSET %s",
                 (*params, limit, max(0, offset)))
             return cur.fetchall()
@@ -351,9 +374,10 @@ class Store:
     def memberships_of(self, contact_id: int) -> list[dict]:
         def go(cur):
             cur.execute("SELECT l.id AS list_id, l.name AS list_name, l.event_date, l.stages, m.id AS member_id, "
-                        "m.status, m.headcount, m.stage "
-                        "FROM crm_memberships m JOIN crm_lists l ON l.id = m.list_id "
-                        "WHERE m.contact_id = %s ORDER BY l.event_date DESC NULLS LAST, l.id DESC",
+                        "m.status, m.headcount, m.stage, d.role, d.is_primary, o.name AS org_name "
+                        "FROM crm_deal_contacts d JOIN crm_memberships m ON m.id = d.membership_id "
+                        "JOIN crm_lists l ON l.id = m.list_id LEFT JOIN crm_orgs o ON o.id = m.org_id "
+                        "WHERE d.contact_id = %s ORDER BY l.event_date DESC NULLS LAST, l.id DESC",
                         (contact_id,))
             return cur.fetchall()
         return self._run(go)
@@ -540,6 +564,120 @@ class Store:
         def go(cur):
             cur.execute("DELETE FROM crm_memberships WHERE list_id = %s AND id = %s", (list_id, member_id))
             return cur.rowcount > 0
+        return self._run(go)
+
+    # contacts on a deal (005_crm_deal_contacts.sql)
+
+    DEAL_CONTACT_COLS = ("d.membership_id AS member_id, d.contact_id, c.name, c.email, c.phone, c.org_id, "
+                         "d.role, d.is_primary, d.notes, d.created_at")
+
+    def deal_contacts(self, member_id: int) -> list[dict]:
+        """Primary first, then in the order they were added."""
+        def go(cur):
+            cur.execute(f"SELECT {self.DEAL_CONTACT_COLS} FROM crm_deal_contacts d "
+                        "JOIN crm_contacts c ON c.id = d.contact_id WHERE d.membership_id = %s "
+                        "ORDER BY d.is_primary DESC, d.created_at, d.contact_id", (member_id,))
+            return cur.fetchall()
+        return self._run(go)
+
+    def deal_contacts_on_list(self, list_id: int) -> dict[int, list[dict]]:
+        """Every deal's contacts on one list, keyed by membership id, in one query."""
+        def go(cur):
+            cur.execute(f"SELECT {self.DEAL_CONTACT_COLS} FROM crm_deal_contacts d "
+                        "JOIN crm_memberships m ON m.id = d.membership_id "
+                        "JOIN crm_contacts c ON c.id = d.contact_id WHERE m.list_id = %s "
+                        "ORDER BY d.membership_id, d.is_primary DESC, d.created_at, d.contact_id", (list_id,))
+            out: dict[int, list[dict]] = {}
+            for row in cur.fetchall():
+                out.setdefault(row["member_id"], []).append(row)
+            return out
+        return self._run(go)
+
+    @staticmethod
+    def _link(cur, member_id: int, contact_id: int, fields: dict) -> bool:
+        cur.execute("INSERT INTO crm_deal_contacts (membership_id, contact_id, role, notes) VALUES (%s, %s, %s, %s) "
+                    "ON CONFLICT (membership_id, contact_id) DO NOTHING",
+                    (member_id, contact_id, fields.get("role") or "other", fields.get("notes")))
+        if cur.rowcount == 0:
+            return False
+        # The first contact on a deal with no primary becomes its primary.
+        cur.execute("UPDATE crm_memberships m SET contact_id = %s, updated_at = NOW() WHERE m.id = %s "
+                    "AND m.contact_id IS NULL AND NOT EXISTS (SELECT 1 FROM crm_memberships x "
+                    "WHERE x.list_id = m.list_id AND x.contact_id = %s)", (contact_id, member_id, contact_id))
+        return True
+
+    def add_deal_contact(self, member_id: int, contact_id: int, fields: dict) -> bool:
+        """False when the contact is already on this deal."""
+        return self._run(lambda cur: self._link(cur, member_id, contact_id, fields))
+
+    def add_new_deal_contact(self, member_id: int, contact: dict, fields: dict) -> int:
+        """A new contact at the deal's organisation, linked to the deal, in one transaction."""
+        def go(cur):
+            cur.execute("SELECT org_id FROM crm_memberships WHERE id = %s", (member_id,))
+            row = cur.fetchone()
+            if row is None:
+                raise CrmError("that deal no longer exists")
+            cur.execute("INSERT INTO crm_contacts (name, email, phone, whatsapp, notes, org_id) "
+                        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+                        (*(contact.get(f) for f in CONTACT_FIELDS), row["org_id"]))
+            cid = int(cur.fetchone()["id"])
+            self._link(cur, member_id, cid, fields)
+            return cid
+        return self._run(go)
+
+    def update_deal_contact(self, member_id: int, contact_id: int, fields: dict) -> bool:
+        cols = [k for k in ("role", "notes") if k in fields]
+        if not cols:
+            raise CrmError("nothing to change")
+
+        def go(cur):
+            cur.execute(f"UPDATE crm_deal_contacts SET {', '.join(f'{k} = %s' for k in cols)} "
+                        "WHERE membership_id = %s AND contact_id = %s",
+                        (*(fields[k] for k in cols), member_id, contact_id))
+            return cur.rowcount > 0
+        return self._run(go)
+
+    def set_primary(self, member_id: int, contact_id: int) -> bool:
+        """False when the contact is not on this deal."""
+        def go(cur):
+            cur.execute("SELECT m.list_id, d.contact_id FROM crm_memberships m LEFT JOIN crm_deal_contacts d "
+                        "ON d.membership_id = m.id AND d.contact_id = %s WHERE m.id = %s", (contact_id, member_id))
+            row = cur.fetchone()
+            if row is None or row["contact_id"] is None:
+                return False
+            cur.execute("SELECT 1 FROM crm_memberships WHERE list_id = %s AND contact_id = %s AND id <> %s",
+                        (row["list_id"], contact_id, member_id))
+            if cur.fetchone():
+                raise CrmError("that contact is already the primary of another deal on this list")
+            cur.execute("UPDATE crm_memberships SET contact_id = %s, updated_at = NOW() WHERE id = %s",
+                        (contact_id, member_id))
+            return True
+        return self._run(go)
+
+    def remove_deal_contact(self, member_id: int, contact_id: int) -> bool:
+        """Takes the contact off the deal; the contact stays in the CRM. Removing
+        the primary hands it to the next contact on the deal. A deal with no
+        organisation keeps at least one contact."""
+        def go(cur):
+            cur.execute("SELECT m.org_id, m.contact_id, m.list_id FROM crm_memberships m "
+                        "JOIN crm_deal_contacts d ON d.membership_id = m.id AND d.contact_id = %s "
+                        "WHERE m.id = %s", (contact_id, member_id))
+            row = cur.fetchone()
+            if row is None:
+                return False
+            if row["contact_id"] == contact_id:
+                cur.execute("SELECT d.contact_id FROM crm_deal_contacts d WHERE d.membership_id = %s "
+                            "AND d.contact_id <> %s AND NOT EXISTS (SELECT 1 FROM crm_memberships x "
+                            "WHERE x.list_id = %s AND x.contact_id = d.contact_id) "
+                            "ORDER BY d.created_at, d.contact_id LIMIT 1", (member_id, contact_id, row["list_id"]))
+                nxt = cur.fetchone()
+                if nxt is None and row["org_id"] is None:
+                    raise CrmError("this deal has no organisation, so it needs a contact; add another first")
+                cur.execute("UPDATE crm_memberships SET contact_id = %s, updated_at = NOW() WHERE id = %s",
+                            (nxt["contact_id"] if nxt else None, member_id))
+            cur.execute("DELETE FROM crm_deal_contacts WHERE membership_id = %s AND contact_id = %s",
+                        (member_id, contact_id))
+            return True
         return self._run(go)
 
     # do-not-contact

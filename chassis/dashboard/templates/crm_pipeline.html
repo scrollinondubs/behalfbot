@@ -18,7 +18,7 @@
   {% if members %}
   {% if stage_filter %}<p class="muted small">Showing {{ stage_filter }} only. <a href="{{ prefix }}/lists/{{ list.id }}">Show all</a></p>{% endif %}
   <table class="status-table crm-table">
-    <thead><tr><th>Target</th><th>Stage</th><th>Owner</th><th>Next step</th><th>Due</th><th>Contact</th><th></th></tr></thead>
+    <thead><tr><th>Target</th><th>Stage</th><th>Owner</th><th>Next step</th><th>Due</th><th></th></tr></thead>
     <tbody>
     {% for m in members %}
       {% set fid = "t-form-" ~ m.member_id %}
@@ -27,8 +27,12 @@
         <td>
           <strong>{{ label }}</strong>
           {% if m.org_domain %}<div class="crm-sub">{{ m.org_domain }}</div>{% endif %}
-          {% if m.contact_id %}<div class="crm-sub"><a href="{{ prefix }}/contacts/{{ m.contact_id }}">{{ m.name }}</a>{% if m.email %} · {{ m.email }}{% endif %}</div>
+          {% set people = deal_contacts.get(m.member_id, []) %}
+          {% if people %}<div class="crm-chips">
+            {% for c in people %}<a class="crm-chip{% if c.is_primary %} crm-primary{% endif %}" href="{{ prefix }}/contacts/{{ c.contact_id }}" title="{{ c.email or '' }}">{{ c.name }} <span class="crm-role">{{ c.role|replace('_', ' ') }}</span>{% if c.is_primary %} <span class="crm-role">primary</span>{% endif %}</a>{% endfor %}
+          </div>
           {% else %}<div class="crm-sub">no contact yet</div>{% endif %}
+          <div class="crm-sub"><a href="{{ prefix }}/lists/{{ list.id }}/targets/{{ m.member_id }}">Contacts{% if people %} ({{ people|length }}){% endif %}</a></div>
           {% if m.notes %}<div class="crm-sub">{{ m.notes|truncate(120) }}</div>{% endif %}
         </td>
         <td data-label="Stage">
@@ -40,12 +44,6 @@
         <td data-label="Owner"><input name="owner" form="{{ fid }}" maxlength="40" value="{{ m.owner or '' }}" aria-label="Owner for {{ label }}"></td>
         <td data-label="Next step"><input name="next_step" form="{{ fid }}" maxlength="4000" value="{{ m.next_step or '' }}" aria-label="Next step for {{ label }}"></td>
         <td data-label="Due"><input name="next_step_on" form="{{ fid }}" type="date" value="{{ m.next_step_on or '' }}" aria-label="Next step date for {{ label }}"></td>
-        <td data-label="Contact">
-          <select name="contact_id" form="{{ fid }}" aria-label="Contact for {{ label }}">
-            <option value=""{% if not m.contact_id %} selected{% endif %}>None</option>
-            {% for c in all_contacts %}<option value="{{ c.id }}"{% if m.contact_id == c.id %} selected{% endif %}>{{ c.name }}{% if c.email %} ({{ c.email }}){% endif %}</option>{% endfor %}
-          </select>
-        </td>
         <td class="crm-actions">
           <form id="{{ fid }}" method="post" action="{{ prefix }}/lists/{{ list.id }}/targets/{{ m.member_id }}">
             <input type="hidden" name="back_stage" value="{{ stage_filter }}">
@@ -78,11 +76,14 @@
     </label>
     <label>New organisation name<input name="org_name" maxlength="200"></label>
     <label>Domain<input name="org_domain" maxlength="253" placeholder="example.com"></label>
-    <label class="crm-wide">Contact (optional)
+    <label>Contact (optional)
       <select name="contact_id">
         <option value="">None yet</option>
         {% for c in candidates %}<option value="{{ c.id }}">{{ c.name }}{% if c.email %} ({{ c.email }}){% endif %}</option>{% endfor %}
       </select>
+    </label>
+    <label>Their role
+      <select name="contact_role">{% for r in roles %}<option value="{{ r }}"{% if r == "other" %} selected{% endif %}>{{ r|replace('_', ' ') }}</option>{% endfor %}</select>
     </label>
     <label>Stage
       <select name="stage">{% for s in stages %}<option value="{{ s }}">{{ s }}</option>{% endfor %}</select>

@@ -30,7 +30,8 @@
     <tbody>
     {% for m in memberships %}
       <tr>
-        <td><a href="{{ prefix }}/lists/{{ m.list_id }}#{% if m.stages %}t{{ m.member_id }}{% else %}m{{ contact.id }}{% endif %}">{{ m.list_name }}</a></td>
+        <td><a href="{{ prefix }}/lists/{{ m.list_id }}{% if m.stages %}/targets/{{ m.member_id }}{% else %}#m{{ contact.id }}{% endif %}">{{ m.list_name }}</a>
+          {% if m.stages %}<div class="crm-sub">{% if m.org_name %}{{ m.org_name }} · {% endif %}{{ (m.role or "other")|replace('_', ' ') }}{% if m.is_primary %} · primary{% endif %}</div>{% endif %}</td>
         <td data-label="Date">{{ m.event_date or "" }}</td>
         {% if m.stages %}<td data-label="Stage"><span class="pill">{{ m.stage or "" }}</span></td>
         {% else %}<td data-label="Status"><span class="pill crm-{{ m.status }}">{{ m.status }}</span></td>{% endif %}

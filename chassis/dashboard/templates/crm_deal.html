@@ -1,0 +1,77 @@
+{% extends "crm_layout.html" %}
+{% block crm %}
+<p><a class="muted small" href="{{ prefix }}/lists/{{ list.id }}#t{{ target.member_id }}">&larr; {{ list.name }}</a></p>
+<section class="panel">
+  <h2>{{ target.org_name or target.name or "Target" }} <small>{{ target.stage or "" }}</small></h2>
+  {% if target.org_domain %}<p class="crm-sub">{{ target.org_domain }}</p>{% endif %}
+  {% if target.next_step %}<p class="crm-sub">Next: {{ target.next_step }}{% if target.next_step_on %} · due {{ target.next_step_on }}{% endif %}{% if target.owner %} · {{ target.owner }}{% endif %}</p>{% endif %}
+</section>
+
+<section class="panel">
+  <h2>Contacts on this deal <small>{{ contacts|length }}</small></h2>
+  {% if contacts %}
+  <table class="status-table crm-table">
+    <thead><tr><th>Contact</th><th>Role</th><th>Notes</th><th></th></tr></thead>
+    <tbody>
+    {% for c in contacts %}
+      {% set fid = "dc-form-" ~ c.contact_id %}
+      <tr class="crm-row" id="c{{ c.contact_id }}">
+        <td>
+          <a href="{{ prefix }}/contacts/{{ c.contact_id }}"><strong>{{ c.name }}</strong></a>
+          {% if c.is_primary %} <span class="crm-chip crm-primary">primary</span>{% endif %}
+          {% if c.email %}<div class="crm-sub">{{ c.email }}</div>{% endif %}
+          {% if c.phone %}<div class="crm-sub">{{ c.phone }}</div>{% endif %}
+        </td>
+        <td data-label="Role">
+          <select name="role" form="{{ fid }}" aria-label="Role for {{ c.name }}">
+            {% for r in roles %}<option value="{{ r }}"{% if c.role == r %} selected{% endif %}>{{ r|replace('_', ' ') }}</option>{% endfor %}
+          </select>
+        </td>
+        <td data-label="Notes"><input name="notes" form="{{ fid }}" maxlength="4000" value="{{ c.notes or '' }}" aria-label="Notes for {{ c.name }}"></td>
+        <td class="crm-actions">
+          <form id="{{ fid }}" method="post" action="{{ prefix }}/lists/{{ list.id }}/targets/{{ target.member_id }}/contacts/{{ c.contact_id }}">
+            <button class="btn small-btn" type="submit">Save</button>
+          </form>
+          {% if not c.is_primary %}
+          <form method="post" action="{{ prefix }}/lists/{{ list.id }}/targets/{{ target.member_id }}/contacts/{{ c.contact_id }}/primary">
+            <button class="btn small-btn subtle" type="submit">Make primary</button>
+          </form>
+          {% endif %}
+          <form method="post" action="{{ prefix }}/lists/{{ list.id }}/targets/{{ target.member_id }}/contacts/{{ c.contact_id }}/remove"
+                onsubmit="return confirm('Take this contact off the deal? They stay in your contacts.')">
+            <button class="btn small-btn subtle" type="submit">Remove</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted small">The primary is who outreach writes to unless told otherwise.</p>
+  {% else %}
+  <p class="muted">No contacts on this deal yet. Add one below.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Add a contact</h2>
+  <form class="crm-form" method="post" action="{{ prefix }}/lists/{{ list.id }}/targets/{{ target.member_id }}/contacts">
+    <label class="crm-wide">{% if target.org_id %}Someone already at {{ target.org_name }}{% else %}An existing contact{% endif %}
+      <select name="contact_id">
+        <option value="">New contact (fill in below)</option>
+        {% for c in at_org %}<option value="{{ c.id }}">{{ c.name }}{% if c.email %} ({{ c.email }}){% endif %}</option>{% endfor %}
+        {% if others %}<optgroup label="Other contacts">
+        {% for c in others %}<option value="{{ c.id }}">{{ c.name }}{% if c.email %} ({{ c.email }}){% endif %}</option>{% endfor %}
+        </optgroup>{% endif %}
+      </select>
+    </label>
+    <label>Name<input name="name" maxlength="200" value="{{ form.name or '' }}"></label>
+    <label>Email<input name="email" type="email" maxlength="320" value="{{ form.email or '' }}"></label>
+    <label>Role
+      <select name="role">{% for r in roles %}<option value="{{ r }}"{% if (form.role or "other") == r %} selected{% endif %}>{{ r|replace('_', ' ') }}</option>{% endfor %}</select>
+    </label>
+    <label>Notes<input name="notes" maxlength="4000" value="{{ form.notes or '' }}" placeholder="e.g. signs off anything over 5k"></label>
+    <div class="crm-wide"><button class="btn" type="submit">Add to deal</button></div>
+  </form>
+  {% if target.org_id %}<p class="muted small">A new contact is saved at {{ target.org_name }}.</p>{% endif %}
+</section>
+{% endblock %}
