@@ -2,7 +2,8 @@
 Postgres. The data logic lives in chassis/scripts/_crm.py.
 
 A list with stages is a pipeline: its page shows targets (an organisation, a
-contact, or both) by stage, with an owner and a dated next step.
+contact, or both) by stage, with an owner and a dated next step. Each target
+(a deal) has its own page listing its contacts, each with a role in the deal.
 
 build_router takes the renderer and the store so an install with its own
 dashboard app can mount the same tab; only the default renderer uses tabs.py.
@@ -100,7 +101,7 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
             raise HTTPException(403, "cross-origin request refused")
 
     def show(request: Request, template: str, context: dict, status_code: int = 200):
-        base = {"active_section": "crm", "prefix": prefix, "statuses": crm.STATUSES,
+        base = {"active_section": "crm", "prefix": prefix, "statuses": crm.STATUSES, "roles": crm.DEAL_ROLES,
                 "default_stages": ", ".join(crm.DEFAULT_STAGES), "error": None, "form": {}}
         return render(request, template, {**base, **context}, status_code)
 
@@ -398,7 +399,7 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
             "members": [m for m in members if m["stage"] == stage] if stage else members,
             "stage_filter": stage, "stages": stages, "summary": crm.summarize_stages(members, stages),
             "orgs": db.orgs(), "candidates": [c for c in db.contacts() if c["id"] not in on_list],
-            "all_contacts": db.contacts(), "error": error}, status_code)
+            "deal_contacts": db.deal_contacts_on_list(the_list["id"]), "error": error}, status_code)
 
     def list_page(request: Request, list_id: int, status_code: int = 200, error: str | None = None,
                   list_form: dict | None = None):
@@ -507,8 +508,12 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
                 raise crm.CrmError("that contact no longer exists")
             if org_id is None and contact_id is None:
                 raise crm.CrmError("choose an organisation, name a new one, or choose a contact")
-            if db.add_target(list_id, org_id, contact_id, fields) is None:
+            role = crm.clean_role(form.get("contact_role"))
+            mid = db.add_target(list_id, org_id, contact_id, fields)
+            if mid is None:
                 raise crm.CrmError("that organisation or contact is already on this list")
+            if contact_id is not None and role != "other":
+                db.update_deal_contact(mid, contact_id, {"role": role})
         except crm.CrmError as e:
             return list_page(request, list_id, 400, str(e))
         return go(f"/lists/{list_id}")
@@ -541,6 +546,99 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
         if not db.remove_target(list_id, member_id):
             not_found("target")
         return go(f"/lists/{list_id}")
+
+    # ---- contacts on a deal
+
+    def deal_of(list_id: int, member_id: int) -> tuple[dict, dict]:
+        the_list = db.get_list(list_id) or not_found("list")
+        target = db.member(member_id)
+        if not the_list.get("stages") or target is None or target["list_id"] != list_id:
+            not_found("target")
+        return the_list, target
+
+    def deal_page(request: Request, list_id: int, member_id: int, status_code: int = 200,
+                  error: str | None = None, form: dict | None = None):
+        the_list, target = deal_of(list_id, member_id)
+        row = next((m for m in db.members(list_id) if m.get("member_id") == member_id), target)
+        contacts = db.deal_contacts(member_id)
+        on_deal = {c["contact_id"] for c in contacts}
+        org_id = target.get("org_id")
+        at_org = [c for c in db.org_contacts(org_id) if c["id"] not in on_deal] if org_id else []
+        seen = on_deal | {c["id"] for c in at_org}
+        others = [c for c in db.contacts() if c["id"] not in seen]
+        return show(request, "crm_deal.html", {
+            "view": "list", "list": the_list, "target": row, "contacts": contacts,
+            "at_org": at_org if org_id else others, "others": others if org_id else [],
+            "error": error, "form": form or {}}, status_code)
+
+    def back_to_deal(list_id: int, member_id: int) -> RedirectResponse:
+        return go(f"/lists/{list_id}/targets/{member_id}")
+
+    @router.get("/lists/{list_id}/targets/{member_id}")
+    @guarded
+    def deal(request: Request, list_id: int, member_id: int):
+        return deal_page(request, list_id, member_id)
+
+    @router.post("/lists/{list_id}/targets/{member_id}/contacts")
+    @guarded
+    async def add_deal_contact(request: Request, list_id: int, member_id: int):
+        refuse_foreign(request)
+        form = await _form(request)
+        deal_of(list_id, member_id)
+        try:
+            fields = crm.clean_deal_contact(form)
+            raw = (form.get("contact_id") or "").strip()
+            if raw:
+                contact_id = crm.parse_id(raw, "contact")
+                if not db.contact(contact_id):
+                    raise crm.CrmError("that contact no longer exists")
+                if not db.add_deal_contact(member_id, contact_id, fields):
+                    raise crm.CrmError("that contact is already on this deal")
+            elif (form.get("name") or "").strip():
+                person = crm.clean_contact({"name": form.get("name"), "email": form.get("email")})
+                db.add_new_deal_contact(member_id, person, fields)
+            else:
+                raise crm.CrmError("choose a contact, or give the new contact a name")
+        except crm.CrmError as e:
+            return deal_page(request, list_id, member_id, 400, str(e), form)
+        return back_to_deal(list_id, member_id)
+
+    @router.post("/lists/{list_id}/targets/{member_id}/contacts/{contact_id}")
+    @guarded
+    async def edit_deal_contact(request: Request, list_id: int, member_id: int, contact_id: int):
+        refuse_foreign(request)
+        form = await _form(request)
+        deal_of(list_id, member_id)
+        try:
+            if not db.update_deal_contact(member_id, contact_id, crm.clean_deal_contact(form, partial=True)):
+                not_found("contact on this deal")
+        except crm.CrmError as e:
+            return deal_page(request, list_id, member_id, 400, str(e))
+        return back_to_deal(list_id, member_id)
+
+    @router.post("/lists/{list_id}/targets/{member_id}/contacts/{contact_id}/primary")
+    @guarded
+    def primary_deal_contact(request: Request, list_id: int, member_id: int, contact_id: int):
+        refuse_foreign(request)
+        deal_of(list_id, member_id)
+        try:
+            if not db.set_primary(member_id, contact_id):
+                not_found("contact on this deal")
+        except crm.CrmError as e:
+            return deal_page(request, list_id, member_id, 400, str(e))
+        return back_to_deal(list_id, member_id)
+
+    @router.post("/lists/{list_id}/targets/{member_id}/contacts/{contact_id}/remove")
+    @guarded
+    def remove_deal_contact(request: Request, list_id: int, member_id: int, contact_id: int):
+        refuse_foreign(request)
+        deal_of(list_id, member_id)
+        try:
+            if not db.remove_deal_contact(member_id, contact_id):
+                not_found("contact on this deal")
+        except crm.CrmError as e:
+            return deal_page(request, list_id, member_id, 400, str(e))
+        return back_to_deal(list_id, member_id)
 
     return router
 
