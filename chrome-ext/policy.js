@@ -370,6 +370,9 @@ const SECRET_SHAPES = [
   /\b[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,40}\b/,
   /\b[A-Za-z0-9]{64}\b/,
   /\b(AKIA|ASIA)[A-Z0-9]{16}\b/,
+  // Stripe secret, restricted and webhook signing keys (dashboard shows them in page text).
+  /\b(sk|rk)_(test|live)_[A-Za-z0-9]{20,}/,
+  /\bwhsec_[A-Za-z0-9]{20,}/,
   /(^|[^A-Za-z0-9/+])[A-Za-z0-9/+]{40}([^A-Za-z0-9/+=]|$)/,
 ]
 

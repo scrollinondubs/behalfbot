@@ -88,6 +88,8 @@ test('secret-shaped text is masked with its parent; ordinary text is not', () =>
   const key = ['AK', 'IA', 'ABCDEFGHIJKLMNOP'].join('')
   assert.ok(looksSecret(key))
   assert.ok(looksSecret(['wJalrXUtnFEMI', 'K7MDENG', 'bPxRfiCYEXAMPLEKEY'].join('/')))
+  assert.ok(looksSecret('rk_' + 'test_' + 'Ab1'.repeat(30)))
+  assert.ok(looksSecret('sk_' + 'live_' + 'Cd2'.repeat(30)))
   assert.ok(!looksSecret('Create access key for the backup writer'))
   assert.ok(!looksSecret('arn:aws:s3:::my-backup-bucket/nightly/*'))
   const ax = {
