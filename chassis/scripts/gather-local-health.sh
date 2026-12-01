@@ -26,6 +26,18 @@
 #   heartbeat_state_unreadable     - heartbeat-state.json exists but jq could not
 #                                    parse it, so the silence check could not run
 #
+# `--disk-only` runs check 1 alone and adds the fields the default-on
+# `disk-space` heartbeat needs (behalfbot disk floor, 2026-12-01):
+#   {"count": 0|1, "issues": [...], "disk_pct": 91, "disk_free_gb": 3.4,
+#    "disk_path": "/", "level": "ok" | "warn" | "critical"}
+# `level` is the dedup key: it moves only when usage crosses a threshold,
+# while disk_pct ticks every few minutes on a filling disk. Wiring the full
+# probe instead would page small boxes on the memory floor as well.
+# DISK_PATH (default /) picks the filesystem. Inside the chassis container /
+# is the overlay root, which df reports as the docker data root's filesystem:
+# on a single-disk Linux box that is the host root disk shared with Postgres
+# and the images.
+#
 # Customer-specific health checks (Ollama presence, launchd / systemd unit
 # state, Mac-Mini-specific peripherals, etc.) live in a sibling hook at
 # $CHASSIS_HOME/scheduled-tasks/local-health-hooks.sh - sourced AFTER this
@@ -40,13 +52,53 @@ DISK_PCT_THRESHOLD="${DISK_PCT_THRESHOLD:-85}"
 MEM_MB_FLOOR="${MEM_MB_FLOOR:-2048}"
 LOCK_STALE_S="${LOCK_STALE_S:-1800}"       # 30 min
 SILENCE_S="${SILENCE_S:-7200}"             # 2 hr
+DISK_CRITICAL_PCT="${DISK_CRITICAL_PCT:-95}"
+DISK_PATH="${DISK_PATH:-/}"
+
+DISK_ONLY=0
+if [[ "${1:-}" == "--disk-only" ]]; then
+    DISK_ONLY=1
+fi
 
 issues=()
 
-# 1. Disk usage on root filesystem.
-disk_pct=$(df -h / | awk 'NR==2 {gsub(/%/,""); print $5}')
+# 1. Disk usage on the root filesystem. -P keeps each filesystem on one line
+# (a long device name wraps otherwise and shifts the columns).
+disk_line=$(df -Pk "$DISK_PATH" 2>/dev/null | awk 'NR==2')
+disk_pct=$(printf '%s' "$disk_line" | awk '{gsub(/%/,"",$5); print $5}')
+disk_free_kb=$(printf '%s' "$disk_line" | awk '{print $4}')
+disk_level="ok"
 if [[ "$disk_pct" =~ ^[0-9]+$ ]] && [[ $disk_pct -gt $DISK_PCT_THRESHOLD ]]; then
     issues+=("disk_${disk_pct}pct")
+    disk_level="warn"
+    if [[ $disk_pct -ge $DISK_CRITICAL_PCT ]]; then
+        disk_level="critical"
+    fi
+fi
+
+if [[ $DISK_ONLY -eq 1 ]]; then
+    count=${#issues[@]}
+    if [[ $count -eq 0 ]]; then
+        issues_json="[]"
+    else
+        issues_json=$(printf '%s\n' "${issues[@]}" | jq -R . | jq -s .)
+    fi
+    jq -n \
+        --argjson count "$count" \
+        --argjson issues "$issues_json" \
+        --arg disk "$disk_pct" \
+        --arg free_kb "$disk_free_kb" \
+        --arg path "$DISK_PATH" \
+        --arg level "$disk_level" \
+        '{
+            count: $count,
+            issues: $issues,
+            disk_pct: ($disk | try tonumber catch null),
+            disk_free_gb: ($free_kb | try (tonumber / 1048576 * 10 | round / 10) catch null),
+            disk_path: $path,
+            level: $level
+        }'
+    exit 0
 fi
 
 # 2. Available memory. Linux + macOS have different probes; skip if neither.

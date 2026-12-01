@@ -10,7 +10,7 @@ If you'd rather have a wizard generate the config files for you (or have a maint
 
 Before you start:
 
-- **Linux or macOS host** with Docker + Compose plugin installed
+- **Linux or macOS host** with Docker + Compose plugin installed, and **80 GB of disk or more** if the install will build its own image on the chassis base (40 GB is too small; see `docs/installer-homework.md`, Machine)
 - **Claude Code CLI** installed and logged in (`claude --version` should print a version)
 - **A second-brain backend account** (Notion, SiYuan, Obsidian, or Joplin) - you'll point chassis at it later
 - **A Matrix homeserver** where the chassis can talk to you (the default), or a Discord, Telegram, or Slack workspace if you opt into one of those

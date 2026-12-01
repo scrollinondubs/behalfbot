@@ -154,6 +154,43 @@ Two things to remember:
 - **Restart to activate.** Resolution happens at entrypoint time. After `git pull` on the host clone, `bash chassis/scripts/compose.sh up -d --force-recreate chassis` (or a plain restart) is what makes the new tree live. Until then the smoke test's drift check is the tripwire.
 - **Code newer than the image.** The live tree runs on the baked image's interpreters and pip packages. Chassis changes that need new image-level dependencies must bump `requirements.txt`/Dockerfile in a discrete PR and be flagged in the CHANGELOG; the MAJOR-skew guard is the backstop, not a substitute for that discipline.
 
+## Updating a baked install
+
+A baked install runs its own image, built `FROM ghcr.io/scrollinondubs/behalfbot:<tag>` plus the install's layers (a browser, poppler, extra MCP servers), and does not mount a live chassis tree. Its runtime code is the image's `/app/chassis`, so pulling the chassis clone changes nothing until the image is rebuilt and the chassis container is recreated on it. `chassis-update.sh` does not do that rebuild. `chassis/scripts/baked-image-update.sh` does.
+
+**Sizing floor: 80 GB of total disk.** The base is about 3.2 GB unpacked, the install's layers about 2 GB, and a build writes about 8 GB of build cache on top while it runs. The same disk holds one rollback of each, Postgres, Vaultwarden and any second brain. 40 GB is too small: on 2026-12-01 a 38 GB box had 11 GB free before the build and 346 MB after it. Use a server with 80 GB or more (on Hetzner, the CX32 class or larger), or attach a volume and keep docker's image storage on it (`data-root` in `/etc/docker/daemon.json`; on an engine using the containerd image store, images live under containerd's root, so move that too). `bootstrap.sh` warns under the floor (`check-disk-floor.sh`).
+
+### Procedure
+
+Everything below runs on the host **as the install user**: the user the compose stack and the channel timers run as. Never as root. A root `git fetch` in the chassis clone on 2026-11-25 left 92 root-owned files in `.git`, and the install user's next fetch failed. The script refuses to run as root and checks `.git` ownership first; if it finds foreign files it prints the fix, `chown -R <user>:<user> <clone>/.git`, to run once as root.
+
+1. Check the agent is idle and its worktrees are pushed (install-specific; for a channel session in tmux, capture the pane).
+2. Copy aside any local edits to tracked files in the chassis clone. `--pull` fast-forwards it and stops on a conflict.
+3. Run the update:
+
+   ```bash
+   bash ~/behalfbot/chassis/scripts/baked-image-update.sh --pull --context ~/<install>-image
+   ```
+
+   It reads the image name from the merged compose config (`--image` overrides it). Compose goes through `chassis/scripts/compose.sh`; an install that drives its stack another way passes `--compose-cmd "docker compose -p <project> -f <file>"`. Before changing anything it checks that compose can see the chassis container, since the swap step needs it. Then:
+   - **Pre-flight.** Refuses before building unless docker's data root has room for the new base, the install's layers, the build cache and headroom. The base size comes from the registry manifest (compressed size times 3), or 6 GB when the registry cannot be asked; layers 2 GB, build cache 8 GB, headroom 2 GB. Override with `BAKED_BASE_FALLBACK_GB`, `BAKED_LOCAL_LAYERS_GB`, `BAKED_BUILD_CACHE_GB`, `BAKED_HEADROOM_GB`. `--check` stops after this step.
+   - **Rollback tag.** Tags the image the chassis container runs now as `<tag>-prev-<UTC stamp>`.
+   - **Build.** `docker build --pull -t <image> <context>`, then `docker builder prune -af` straight away, whether the build worked or not. On the 2026-12-01 update that prune gave back 7.8 GB the build had just taken.
+   - **Swap.** `compose up -d --no-deps chassis`. This is the step that moves the dispatcher container to the new image. Without it the container keeps running the old one, whatever the tag now points at.
+   - **Health gate.** Waits (default 480s; the image healthcheck runs every 2m with 3 retries) for the chassis container to run the new image ID and report healthy. Wrong image, not running or `unhealthy`: it retags the rollback, recreates the container on it, removes nothing and exits 1. Still `starting` at the timeout: it leaves the new container up, removes nothing and exits 3, so check its health and use `--rollback` if it goes bad.
+   - **Retention.** Keeps the newest rollback, removes older `<repo>:*-prev-*` tags, base images that no container uses and no kept image was built on, and dangling layers. It never removes an image a container uses, running or stopped, and never uses `rmi -f` or `image prune -a`.
+4. Restart any other container on the same image so it picks up the new one. The script lists them (`NOTE: still on the previous image: ...`). For a channel session supervised by systemd: stop the tmux session, remove the container, start the unit.
+5. Verify the image ID on every container, then run `gather-credential-expiry.sh` and ask the agent for an ack in its channel.
+
+**Short on disk.** Add `--prune-rollbacks`. Before the pre-flight it tags the running image as the rollback, clears every older rollback, unreferenced bases and the build cache, then checks. `--prune-rollbacks --check` does only that clean-up and the check. If it is still short, the disk is under the floor: grow it.
+
+### Rolling back
+
+- **To the kept rollback:** `baked-image-update.sh --rollback` retags the newest `<tag>-prev-*` as the image and recreates the chassis container on it. Restart the other containers as in step 4.
+- **Further back, by re-pulling a pinned base.** Only one rollback is kept on purpose. The base is published to ghcr under `vX.Y.Z`, `vX.Y` and `sha-<short>` tags (see Build + publish), and the install's layers rebuild in minutes. Pin the `FROM` line in the install's Dockerfile to the version you want (for example `FROM ghcr.io/scrollinondubs/behalfbot:sha-c55d500`), then run `baked-image-update.sh` as usual. Unpin it once the fix you were waiting for has shipped.
+
+The default-on `disk-space` heartbeat (`HEARTBEATS.md.template`) alerts the agent's primary channel when the root filesystem passes 85%, so a filling disk shows up before an update fails on it. The opt-in `docker-prune` heartbeat runs `docker image prune -af`, which removes every image no container uses, the kept rollback included. Leave it off on a baked install, or accept that an update made after a prune has no local rollback and falls back to a pinned base.
+
 ## installer-2 install runbook (TLDR)
 
 1. SSH into installer-2's box. Install Docker + Compose plugin (one-liner from get.docker.com).

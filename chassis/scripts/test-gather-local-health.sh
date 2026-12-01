@@ -160,6 +160,66 @@ rm -f "$STATE"
 out=$(run_gather)
 assert_no_issues "no-state-file" "$out"
 
+# ------------------------------------------------------------------------
+# Scenarios 7-10: --disk-only, the `disk-space` heartbeat's gather. `df` is
+# stubbed so the host's real disk cannot decide the outcome. The stub prints
+# a POSIX `df -Pk` line with the usage in $STUB_DF_PCT.
+# ------------------------------------------------------------------------
+STUB_BIN="$TMPHOME/bin"
+mkdir -p "$STUB_BIN"
+cat >"$STUB_BIN/df" <<'STUB'
+#!/usr/bin/env bash
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/sda1 39845888 0 ${STUB_DF_FREE_KB:-4928307} ${STUB_DF_PCT}% /"
+STUB
+chmod +x "$STUB_BIN/df"
+
+run_disk() {
+    PATH="$STUB_BIN:$PATH" STUB_DF_PCT="$1" CHASSIS_HOME="$TMPHOME" MEM_MB_FLOOR=999999 \
+        bash "$GATHER" --disk-only 2>/dev/null
+}
+
+assert_field() {
+    local name="$1" filter="$2" want="$3" out="$4" got
+    got=$(echo "$out" | jq -r "$filter" 2>/dev/null)
+    if [[ "$got" == "$want" ]]; then
+        pass=$((pass + 1))
+    else
+        echo "FAIL [$name] $filter = '$got', expected '$want'"
+        echo "-- output --"
+        echo "$out"
+        fail=$((fail + 1))
+    fi
+}
+
+# 7: the 2026-12-01 box after a cache prune, 88% used. Fires, and ONLY on
+# disk: MEM_MB_FLOOR is set absurdly high to prove --disk-only skips memory.
+out=$(run_disk 88)
+assert_field "disk-88" '.count' "1" "$out"
+assert_field "disk-88" '.issues[0]' "disk_88pct" "$out"
+assert_field "disk-88" '.level' "warn" "$out"
+assert_field "disk-88" '.disk_free_gb' "4.7" "$out"
+assert_field "disk-88" '.available_memory' "null" "$out"
+
+# 8: at the threshold itself (85) stays quiet - the alert is OVER 85%.
+out=$(run_disk 85)
+assert_field "disk-85" '.count' "0" "$out"
+assert_field "disk-85" '.level' "ok" "$out"
+
+# 9: 96% is critical.
+out=$(run_disk 96)
+assert_field "disk-96" '.level' "critical" "$out"
+
+# 10: the dedup key holds still while usage ticks 87 -> 89.
+a=$(run_disk 87 | jq -c .level)
+b=$(run_disk 89 | jq -c .level)
+if [[ "$a" == "$b" && -n "$a" ]]; then
+    pass=$((pass + 1))
+else
+    echo "FAIL [disk-dedupe] level moved between 87% and 89%: $a vs $b"
+    fail=$((fail + 1))
+fi
+
 echo
 echo "test-gather-local-health: $pass passed, $fail failed"
 if [[ $fail -gt 0 ]]; then
