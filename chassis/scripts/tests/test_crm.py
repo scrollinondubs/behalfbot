@@ -360,6 +360,9 @@ class MemoryStore(crm.Store):
         self.o[oid] = {"id": oid, **fields}
         return oid
 
+    def org_contacts(self, org_id):
+        return [c for c in self.contacts() if c.get("org_id") == org_id]
+
     def set_contact_org(self, contact_id, org_id):
         if contact_id not in self.c:
             return False
@@ -791,6 +794,7 @@ class DealContactsTab(TabBase):
         self.assertEqual(r.status_code, 303)
         dee = next(cid for cid, c in self.store.c.items() if c["name"] == "Dee")
         self.assertEqual(self.store.c[dee]["org_id"], oid)
+        self.assertIsNone(self.store.c[dee]["notes"], "the deal note stays on the deal, not the person")
         roles = {c["name"]: (c["role"], c["is_primary"]) for c in self.store.deal_contacts(mid)}
         self.assertEqual(roles, {"Ana": ("champion", True), "Bo": ("gatekeeper", False), "Dee": ("technical", False)})
         page = self.client.get(f"/crm/lists/{lid}/targets/{mid}").text
@@ -1205,6 +1209,7 @@ class Postgres(TabBase):
         bo = s.add_new_deal_contact(mid, crm.clean_contact({"name": "Bo", "email": "bo@example.org"}),
                                     {"role": "gatekeeper", "notes": "front desk"})
         self.assertEqual(s.contact(bo)["org_id"], oid)
+        self.assertEqual([c["name"] for c in s.org_contacts(oid)], ["Bo"])
         cy = s.add_contact(crm.clean_contact({"name": "Cy"}))
         self.assertTrue(s.add_deal_contact(mid, cy, {"role": "finance"}))
         self.assertFalse(s.add_deal_contact(mid, cy, {"role": "legal"}))

@@ -160,8 +160,9 @@ Data lives in the chassis Postgres, tables `crm_contacts`, `crm_lists` and
 `crm_suppressions` (`004_crm_pipeline.sql`), and `crm_deal_contacts`
 (`005_crm_deal_contacts.sql`), which links contacts to a membership with a
 role, notes and an `is_primary` flag. `crm_memberships.contact_id` stays the
-deal's primary contact; triggers keep it and the flag in step whichever one a
-writer sets, and deleting a deal's primary contact hands the deal to its next
+deal's primary contact: setting it moves the flag (a trigger does this, so
+older writers stay correct), which is how `Store.set_primary` works; do not set
+`is_primary` directly. Deleting a deal's primary contact hands the deal to its next
 contact instead of deleting it. `crm_suppressions` is the
 do-not-contact list (an address, or a whole domain, with a reason) that
 outreach tools check before they draft anything; `Store.suppress` and

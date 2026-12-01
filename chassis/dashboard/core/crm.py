@@ -563,11 +563,12 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
         contacts = db.deal_contacts(member_id)
         on_deal = {c["contact_id"] for c in contacts}
         org_id = target.get("org_id")
-        pool = [c for c in db.contacts() if c["id"] not in on_deal]
-        at_org = [c for c in pool if c.get("org_id") == org_id] if org_id else pool
+        at_org = [c for c in db.org_contacts(org_id) if c["id"] not in on_deal] if org_id else []
+        seen = on_deal | {c["id"] for c in at_org}
+        others = [c for c in db.contacts() if c["id"] not in seen]
         return show(request, "crm_deal.html", {
             "view": "list", "list": the_list, "target": row, "contacts": contacts,
-            "at_org": at_org, "others": [c for c in pool if c not in at_org] if org_id else [],
+            "at_org": at_org if org_id else others, "others": others if org_id else [],
             "error": error, "form": form or {}}, status_code)
 
     def back_to_deal(list_id: int, member_id: int) -> RedirectResponse:
@@ -594,7 +595,8 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
                 if not db.add_deal_contact(member_id, contact_id, fields):
                     raise crm.CrmError("that contact is already on this deal")
             elif (form.get("name") or "").strip():
-                db.add_new_deal_contact(member_id, crm.clean_contact(form), fields)
+                person = crm.clean_contact({"name": form.get("name"), "email": form.get("email")})
+                db.add_new_deal_contact(member_id, person, fields)
             else:
                 raise crm.CrmError("choose a contact, or give the new contact a name")
         except crm.CrmError as e:

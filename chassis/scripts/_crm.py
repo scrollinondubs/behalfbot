@@ -516,6 +516,13 @@ class Store:
             return cur.rowcount > 0
         return self._run(go)
 
+    def org_contacts(self, org_id: int) -> list[dict]:
+        def go(cur):
+            cur.execute("SELECT id, name, email, phone, org_id FROM crm_contacts WHERE org_id = %s "
+                        "ORDER BY lower(name), id", (org_id,))
+            return cur.fetchall()
+        return self._run(go)
+
     def set_contact_org(self, contact_id: int, org_id: int | None) -> bool:
         def go(cur):
             cur.execute("UPDATE crm_contacts SET org_id = %s, updated_at = NOW() WHERE id = %s", (org_id, contact_id))
