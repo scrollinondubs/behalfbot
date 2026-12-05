@@ -1,19 +1,18 @@
 {
   "id": "google-places",
-  "task": "Google Cloud: turn on Places API (New) and save a restricted key to the vault",
+  "task": "Google Cloud: turn on Places API (New) in the agent's Google Cloud project and save a restricted key to the vault",
   "allow": ["console.cloud.google.com"],
   "start_url": "https://console.cloud.google.com/",
-  "project": "kit-assistant-514520",
   "steps": [
-    { "id": "project", "do": "open the project picker, select kit-assistant-514520" },
+    { "id": "project", "do": "open the project picker and select the agent's project, using the project id Jax gives in the chat" },
     { "id": "billing", "human": "Link a billing account and add a card. Press Done when the page shows \"Billing account linked\"." },
     { "id": "budget", "do": "Billing > Budgets & alerts: $5, email alerts at 50/90/100%" },
     { "id": "enable", "do": "APIs & Services > Library: enable Places API (New)" },
     { "id": "key", "do": "Credentials: create API key, restrict to Places API (New)" },
-    { "id": "save", "save_secret": "Behalf.bot - Google Places API key (Kit)" }
+    { "id": "save", "do": "save the new key with save_secret under the vault item name Jax gives in the chat (convention: \"Behalf.bot - Google Places API key\"). Never print it." }
   ],
-  "accept": "GET Place Details for a known place id (https://places.googleapis.com/v1/places/ChIJj61dQgK6j4AR4GeTYWZsKWw with headers X-Goog-Api-Key: <vault key> and X-Goog-FieldMask: id,displayName) returns 200 from Kit's server. Use a GET: the guardrail hook on the Mac blocks POST to places.googleapis.com, so searchText is out.",
+  "accept": "GET Place Details for a known place id (https://places.googleapis.com/v1/places/ChIJj61dQgK6j4AR4GeTYWZsKWw with headers X-Goog-Api-Key: <vault key> and X-Goog-FieldMask: id,displayName) returns 200 from the agent's server. Use a GET: the guardrail hook on the Mac blocks POST to places.googleapis.com, so searchText is out.",
   "notes": [
-    "When restricting the key by IP address, add both the server's IPv4 and its IPv6 /64. Kit's box reached Google over IPv6, so an IPv4-only restriction returned 403."
+    "When restricting the key by IP address, add both the server's IPv4 and its IPv6 /64. Servers can reach Google over IPv6, and an IPv4-only restriction then returns 403."
   ]
 }
