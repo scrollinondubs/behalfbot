@@ -26,6 +26,7 @@ import {
   quadToRect,
   refusal,
   scrollExpression,
+  secretFromRead,
   secretShapeIds,
   transientError,
 } from './policy.js'
@@ -418,7 +419,11 @@ async function exec(cmd, tab, pacing, progress) {
       returnByValue: true,
     })
     await cdp('Runtime.releaseObject', { objectId: object.objectId }).catch(() => {})
-    const value = read && read.result && typeof read.result.value === 'string' ? read.result.value : ''
+    const { value, error } = secretFromRead(read && read.result && read.result.value)
+    if (error) {
+      await log(`${cmd.label || 'Save to vault'}: ${error}`, 'err')
+      return { reply: { ok: false, error } }
+    }
     if (!value) {
       await log(`${cmd.label || 'Save to vault'}: field was empty`, 'err')
       return { reply: { ok: false, error: 'field empty' } }

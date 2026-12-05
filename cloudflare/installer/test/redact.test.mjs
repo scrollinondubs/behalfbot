@@ -25,12 +25,16 @@ test('redactor: known token shapes without knowing the value', () => {
     'rk_' + 'test_' + 'Ab1'.repeat(30),
     'sk_' + 'live_' + 'Cd2'.repeat(30),
     'whsec_' + 'Ef3'.repeat(12),
+    'cf' + 'ut_' + 'Gh4'.repeat(14),
     'z'.repeat(64),
     'MTAwMDAwMDAwMDAwMDAwMDAx.GaBcDe.' + 'c'.repeat(38),
     '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----',
   ]
   for (const s of samples) assert.equal(r.redact(`x ${s} y`), `x ${REDACTED} y`, s.slice(0, 12))
   assert.equal(r.redact('exit 0, 3 files changed'), 'exit 0, 3 files changed')
+  assert.equal(r.redact('-H "Authorization: Bearer ' + 'opaque'.repeat(5) + '"'), `-H "Authorization: Bearer ${REDACTED}"`)
+  const placeholder = 'Authorization: Bearer [secret: save_secret ref 41]'
+  assert.equal(r.redact(placeholder), placeholder)
 })
 
 test('a secret passed via stdin never appears in any journal row, Discord body, or container cmd', async () => {
