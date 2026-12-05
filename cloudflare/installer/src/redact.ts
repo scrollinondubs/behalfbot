@@ -24,6 +24,11 @@ const PATTERNS: RegExp[] = [
   // Stripe secret, restricted and webhook signing keys.
   /\b(sk|rk)_(test|live)_[A-Za-z0-9]{20,}/g,
   /\bwhsec_[A-Za-z0-9]{20,}/g,
+  // Cloudflare user and account API tokens, and whatever follows "Bearer ".
+  // The browser extension already swaps these out of snapshots; this catches
+  // a reply from an extension build older than that.
+  /\bcf(ut|at)_[A-Za-z0-9_-]{20,}/g,
+  /(?<=\bBearer\s+)[A-Za-z0-9._~+/-]{20,}=*/gi,
   // Discord bot tokens: base64 user id . timestamp . hmac
   /\b[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,40}\b/g,
   // Hetzner Cloud API tokens are 64 alphanumerics. Also eats sha256 hex

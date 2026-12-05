@@ -36,7 +36,29 @@ Chrome only (Manifest V3, Chrome 116+).
    Done" below.
 5. `save_secret` reads one field and sends the value only to the relay, which
    holds it for one fetch. The driver gets "captured", never the value.
-   Snapshots drop all field values.
+   Snapshots drop all field values, and replace credential-shaped text in any
+   node's name (a token the page prints as text, the `Bearer` header of an
+   example curl line) with `[secret: save_secret ref N]`, N being that node's
+   ref. `save_secret` on that ref reads the live text, judging each text node
+   on its own: a text node with no whitespace that looks secret goes whole;
+   one with words around a credential gives just the credential. Two
+   different credentials under one ref are refused; text with none is saved
+   whole, as before. Form fields are always saved whole. The detector is
+   `secretSpans` in `policy.js`, shared with the screenshot blackout:
+   - known prefixes and shapes: `cfut_`, `cfat_`, `sk_live_`, `sk_test_`,
+     `rk_live_`, `rk_test_`, `whsec_`, `sk-ant-`, `sk-`, `ghp_`, `gho_`,
+     `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `xox[abprs]-`, `ya29.`, `GOCSPX-`,
+     `AIza`, `AKIA`/`ASIA`, `npm_`, `glpat-`, Discord bot tokens, 64
+     alphanumerics and 40-character base64 runs;
+   - whatever follows `Bearer ` (20+ token characters);
+   - each match grows over the letters, digits, dots, dashes and underscores
+     around it, so a JWT or SendGrid key is hidden whole;
+   - any other run of 32+ `[A-Za-z0-9_-]` that looks random: upper case,
+     lower case and digits all present, at least 4 bits of entropy a
+     character, and a change of character class between at least 38% of
+     neighbouring characters. Words, slugs, URLs, UUIDs, 32-hex account ids
+     and camelCase identifiers stay readable. 40-character hex SHAs and
+     64-character digests are redacted (accepted false positives).
 6. These ops run whole inside the extension, so the driver cannot skip their
    safeguards. Their CDP calls are not in `ALLOWED_METHODS`:
    - `screenshot`: a JPEG of the bound tab. Before it leaves the worker, every
