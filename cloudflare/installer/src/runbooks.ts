@@ -18,6 +18,7 @@ import anthropicAdminKey from '../../../runbooks/anthropic-admin-key.json' with 
 import podiaCapture from '../../../runbooks/podia-capture.json' with { type: 'json' }
 import fosSetupTracking from '../../../runbooks/fos-setup-tracking.json' with { type: 'json' }
 import fosReadSubstackStats from '../../../runbooks/fos-read-substack-stats.json' with { type: 'json' }
+import cloudflareApiToken from '../../../runbooks/cloudflare-api-token.json' with { type: 'json' }
 
 export interface Runbook {
   id: string
@@ -47,6 +48,7 @@ const ALL: Runbook[] = [
   podiaCapture as Runbook,
   fosSetupTracking as Runbook,
   fosReadSubstackStats as Runbook,
+  cloudflareApiToken as Runbook,
 ]
 
 export function runbook(id: string): Runbook | null {
