@@ -1,0 +1,19 @@
+<!doctype html><html><head><meta charset="utf-8"><title>API Tokens</title>
+<style>body{font:14px sans-serif;margin:16px} pre{background:#eee;padding:8px}</style>
+</head><body>
+<h2>Your API token was successfully created</h2>
+<p>Copy this token to access the API. For security this will not be shown again.</p>
+<div><span id="token"></span> <button aria-label="Copy API token to clipboard">Copy</button></div>
+<h3>Test this token</h3>
+<pre><code id="curl"></code></pre>
+<table><tr><td>Token</td><td id="cell"></td></tr></table>
+<a id="acct" href="#">View account 8a1b2c3d4e5f60718293a4b5c6d7e8f9</a>
+<script>
+  // A made-up token, assembled here so the file holds no token-shaped string.
+  window.TOKEN = ['cf', 'ut_', 'Q7mZ2xK9pL4vR8nT3wY6b', 'H1jD5sF0gA2cE7uI9oP'].join('')
+  document.getElementById('token').textContent = window.TOKEN
+  // Token and Copy button glued in one cell, no space between them.
+  document.getElementById('cell').append(window.TOKEN, Object.assign(document.createElement('button'), { textContent: 'Copy' }))
+  document.getElementById('curl').textContent = 'curl "https://api.example.test/client/v4/user/tokens/verify" -H "Authorization: Bearer ' + window.TOKEN + '"'
+</script>
+</body></html>

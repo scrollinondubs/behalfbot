@@ -89,8 +89,19 @@ export function scrollExpression(dy) {
 
 // Runs in the page via Runtime.callFunctionOn on the resolved node. Fixed
 // text: the relay never supplies code.
-export const READ_FIELD_FN =
-  'function () { var v = (this.value !== undefined && this.value !== null && this.value !== "") ? this.value : this.textContent; return String(v || "").trim() }'
+// Outside a form field it also returns each text node's own text, since
+// textContent glues a token to a neighbouring "Copy" with no space between.
+export const READ_FIELD_FN = `function () {
+  var f = this.value !== undefined && this.value !== null && this.value !== ""
+  var v = f ? this.value : this.textContent
+  var parts = []
+  if (!f && this.nodeType === 3) parts.push(this.data)
+  else if (!f && this.ownerDocument) {
+    var w = this.ownerDocument.createTreeWalker(this, 4), t
+    while ((t = w.nextNode()) && parts.length < 500) parts.push(t.data)
+  }
+  return { value: String(v || "").trim(), field: f, parts: parts }
+}`
 
 // Sets a native <select> by option value or visible label, the way a person
 // picking from the list would: the value goes through the prototype setter
@@ -188,14 +199,16 @@ const SKIP_ROLES = new Set(['none', 'generic', 'InlineTextBox', 'LineBreak'])
 
 // Turns Accessibility.getFullAXTree into a compact list the driver can read.
 // Field values are dropped: whatever sits in an input (a new API key, a
-// password) never leaves the browser through a snapshot. The driver reads a
-// field only through save_secret, whose value goes to the relay's one-shot
-// store and never back to the driver.
+// password) never leaves the browser through a snapshot, and credential-shaped
+// text in a name (a token the page prints as text) becomes a pointer to its
+// ref (redactSecrets). The driver reads either only through save_secret,
+// whose value goes to the relay's one-shot store and never back to the driver.
 export function compactAX(result, limit = 1500) {
   const nodes = (result && result.nodes) || []
   const byId = new Map(nodes.map((n) => [n.nodeId, n]))
   const roots = nodes.filter((n) => !n.parentId || !byId.has(n.parentId))
   const out = []
+  const raws = []
   const walk = (n, depth) => {
     if (out.length >= limit) return
     const role = n.role && n.role.value
@@ -204,7 +217,7 @@ export function compactAX(result, limit = 1500) {
       !((role === 'group' || role === 'paragraph' || role === 'Section' || role === 'div') && !name)
     let d = depth
     if (keep && typeof n.backendDOMNodeId === 'number') {
-      const row = { ref: n.backendDOMNodeId, role, name: name.slice(0, 200), depth }
+      const row = { ref: n.backendDOMNodeId, role, name: redactSecrets(name, n.backendDOMNodeId).slice(0, 200), depth }
       const props = {}
       for (const p of n.properties || []) {
         if (['focused', 'disabled', 'checked', 'expanded', 'selected', 'required', 'readonly'].includes(p.name)) {
@@ -217,6 +230,7 @@ export function compactAX(result, limit = 1500) {
         row.filled = Boolean(has)
       }
       out.push(row)
+      raws.push(name)
       d = depth + 1
     }
     for (const c of n.childIds || []) {
@@ -226,7 +240,8 @@ export function compactAX(result, limit = 1500) {
   }
   for (const r of roots) walk(r, 0)
   // StaticText that only repeats its parent's name adds nothing.
-  const rows = out.filter((row, i) => !(row.role === 'StaticText' && i > 0 && out[i - 1].name === row.name))
+  // Compared before redaction, whose placeholders carry each node's own ref.
+  const rows = out.filter((row, i) => !(row.role === 'StaticText' && i > 0 && raws[i - 1] === raws[i]))
   if (out.length >= limit) rows.push({ ref: 0, role: 'truncated', name: `stopped at ${limit} nodes; scroll or narrow the page`, depth: 0 })
   return rows
 }
@@ -354,30 +369,138 @@ export function maskNodeIds(root, allow, pageUrl) {
   return out.filter((id) => Number.isInteger(id))
 }
 
-// Token shapes the relay's redactor knows (cloudflare/installer/src/redact.ts),
-// plus AWS access keys. A snapshot gets these redacted as text; a screenshot
-// gets the element painted over.
+// Credential-shaped text, the one detector behind both the snapshot and the
+// screenshot. A snapshot gets each match replaced with
+// "[secret: save_secret ref N]"; a screenshot gets the element painted over.
+// The rule, in three parts:
+// 1. Known token prefixes and shapes: everything the relay's redactor knows
+//    (cloudflare/installer/src/redact.ts), plus Cloudflare cfut_/cfat_
+//    tokens, AWS access key ids, npm and GitLab tokens, and 40-character
+//    base64 runs (AWS secret access keys).
+// 2. The credential after "Bearer " (20+ token characters), whatever it looks
+//    like, as in an example curl line.
+// Each match then grows over the letters, digits, dots, dashes and
+// underscores around it, so a dotted key (JWT, SendGrid) is hidden whole.
+// 3. Any other run of 32+ [A-Za-z0-9_-] that looks random: it mixes upper
+//    case, lower case and digits, has Shannon entropy of at least 4 bits a
+//    character, and switches character class (upper, lower, digit, other)
+//    between at least 38% of adjacent pairs. That spares words, kebab and
+//    snake slugs, UUIDs and 32-hex ids (no upper case) and most camelCase
+//    identifiers (whole words switch class rarely). A random 32-character
+//    token without a known prefix still slips through about 0.6% of the time
+//    (mostly by having no digit), 40 characters about 0.2%.
+// Known false positives: 40-character alphanumeric runs such as git SHAs and
+// 64-character hex digests (part 1), and the odd identifier full of short
+// words and numbers, like "Ubuntu2404LtsServerImageForArm64Build2025".
 const SECRET_SHAPES = [
-  /\bsk-ant-[A-Za-z0-9_-]{16,}/,
-  /\bsk-(proj-)?[A-Za-z0-9_-]{20,}/,
-  /\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
-  /\bya29\.[A-Za-z0-9_-]{20,}/,
-  /\b1\/\/[A-Za-z0-9_-]{30,}/,
-  /\bGOCSPX-[A-Za-z0-9_-]{20,}/,
-  /\bAIza[0-9A-Za-z_-]{35}/,
-  /\b[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,40}\b/,
-  /\b[A-Za-z0-9]{64}\b/,
-  /\b(AKIA|ASIA)[A-Z0-9]{16}\b/,
+  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
+  /\bsk-(proj-)?[A-Za-z0-9_-]{20,}/g,
+  /\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\bya29\.[A-Za-z0-9_-]{20,}/g,
+  /\b1\/\/[A-Za-z0-9_-]{30,}/g,
+  /\bGOCSPX-[A-Za-z0-9_-]{20,}/g,
+  /\bAIza[0-9A-Za-z_-]{35}/g,
+  /\b[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,40}\b/g,
+  /\b[A-Za-z0-9]{64}\b/g,
+  /\b(AKIA|ASIA)[A-Z0-9]{16}\b/g,
   // Stripe secret, restricted and webhook signing keys (dashboard shows them in page text).
-  /\b(sk|rk)_(test|live)_[A-Za-z0-9]{20,}/,
-  /\bwhsec_[A-Za-z0-9]{20,}/,
-  /(^|[^A-Za-z0-9/+])[A-Za-z0-9/+]{40}([^A-Za-z0-9/+=]|$)/,
+  /\b(sk|rk)_(test|live)_[A-Za-z0-9]{20,}/g,
+  /\bwhsec_[A-Za-z0-9]{20,}/g,
+  // Cloudflare user and account API tokens, shown once on the "token created" page.
+  /\bcf(ut|at)_[A-Za-z0-9_-]{20,}/g,
+  /\bnpm_[A-Za-z0-9]{36}\b/g,
+  /\bglpat-[A-Za-z0-9_-]{20,}/g,
+  /(?<![A-Za-z0-9/+])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/g,
 ]
+const BEARER = /\bBearer\s+([A-Za-z0-9._~+/-]{20,}=*)/gi
+const LONG_RUN = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])/g
+
+const charClass = (c) => (c >= 'A' && c <= 'Z' ? 0 : c >= 'a' && c <= 'z' ? 1 : c >= '0' && c <= '9' ? 2 : 3)
+
+function randomLooking(s) {
+  if (!/[A-Z]/.test(s) || !/[a-z]/.test(s) || !/[0-9]/.test(s)) return false
+  const counts = new Map()
+  let switches = 0
+  for (let i = 0; i < s.length; i++) {
+    counts.set(s[i], (counts.get(s[i]) || 0) + 1)
+    if (i && charClass(s[i]) !== charClass(s[i - 1])) switches++
+  }
+  let bits = 0
+  for (const k of counts.values()) bits -= (k / s.length) * Math.log2(k / s.length)
+  return bits >= 4 && switches / (s.length - 1) >= 0.38
+}
+
+// [start, end) ranges of credential-shaped text, sorted and merged.
+export function secretSpans(text) {
+  if (typeof text !== 'string' || text.length < 16) return []
+  const spans = []
+  for (const re of SECRET_SHAPES) for (const m of text.matchAll(re)) spans.push([m.index, m.index + m[0].length])
+  for (const m of text.matchAll(BEARER)) spans.push([m.index + m[0].length - m[1].length, m.index + m[0].length])
+  for (const m of text.matchAll(LONG_RUN)) if (randomLooking(m[0])) spans.push([m.index, m.index + m[0].length])
+  // Grow each match over the dots, dashes and underscores it sits in, so a
+  // dotted key (a JWT, a SendGrid key) goes whole, not just its longest piece.
+  const tokenChar = /[A-Za-z0-9._-]/
+  for (const sp of spans) {
+    while (sp[0] > 0 && tokenChar.test(text[sp[0] - 1])) sp[0]--
+    while (sp[1] < text.length && tokenChar.test(text[sp[1]])) sp[1]++
+    // A full stop that ends the sentence is not part of the key.
+    while (sp[1] > sp[0] && text[sp[1] - 1] === '.') sp[1]--
+    while (sp[0] < sp[1] && text[sp[0]] === '.') sp[0]++
+  }
+  spans.sort((a, b) => a[0] - b[0])
+  const merged = []
+  for (const s of spans) {
+    const last = merged[merged.length - 1]
+    if (last && s[0] <= last[1]) last[1] = Math.max(last[1], s[1])
+    else merged.push([s[0], s[1]])
+  }
+  return merged
+}
 
 export function looksSecret(text) {
-  return typeof text === 'string' && text.length >= 16 && SECRET_SHAPES.some((re) => re.test(text))
+  return secretSpans(text).length > 0
+}
+
+// What a snapshot shows in place of each credential in a node's name. The
+// ref is the node's own, so save_secret can still read the live value.
+export function redactSecrets(text, ref) {
+  const spans = secretSpans(text)
+  if (!spans.length) return text
+  let out = ''
+  let at = 0
+  for (const [s, e] of spans) {
+    out += text.slice(at, s) + `[secret: save_secret ref ${ref}]`
+    at = e
+  }
+  return out + text.slice(at)
+}
+
+// save_secret on a text node or element (not a form field) reads its text.
+// Each text node is judged on its own. One with no whitespace that looks
+// secret is the credential whole, so a dotted key (a JWT, a SendGrid key) is
+// not cut at the pattern's edge; one with words around a credential, such as
+// "Authorization: Bearer <token>", gives just the credential. If the element
+// holds exactly one credential, the vault gets it. Text with none is kept
+// whole, as before; two different ones are refused, since there is no telling
+// which was meant.
+export function secretFromRead(read) {
+  if (!read || typeof read.value !== 'string') return { value: '' }
+  if (read.field) return { value: read.value }
+  const parts = (Array.isArray(read.parts) && read.parts.length ? read.parts : [read.value])
+    .map((p) => String(p).trim())
+    .filter(Boolean)
+  const found = new Set()
+  for (const p of parts) {
+    if (!/\s/.test(p)) {
+      if (looksSecret(p)) found.add(p)
+    } else {
+      for (const [s, e] of secretSpans(p)) found.add(p.slice(s, e))
+    }
+  }
+  if (found.size > 1) return { error: 'that text holds more than one secret; use a ref that holds only one' }
+  return { value: found.size ? [...found][0] : read.value }
 }
 
 // AX nodes whose accessible name looks like a credential (a key shown as

@@ -246,6 +246,21 @@ for (const [f, want] of [['cf.html', 'cloudflare/true'], ['recaptcha.html', 'rec
   const got = c.ok ? (c.result ? `${c.result.kind}/${c.result.blocking}` : 'null') : 'error ' + c.error
   check(`challenge ${f}`, nav.ok && got === want, got)
 }
+// snapshot redacts a token the page prints as text; save_secret still reads it
+{
+  await cmd({ op: 'cdp', method: 'Page.navigate', params: { url: 'http://127.0.0.1:8100/token.html' } })
+  await sleep(800)
+  const token = await ev(P, 'window.TOKEN')
+  const snap = await cmd({ op: 'cdp', method: 'Accessibility.getFullAXTree' })
+  const text = JSON.stringify(snap.result || [])
+  const refs = [...text.matchAll(/\[secret: save_secret ref (\d+)\]/g)].map((m) => Number(m[1]))
+  check('snapshot of a token page carries no token', snap.ok && typeof token === 'string' && token.length > 30 && !text.includes(token) && !text.includes(token.slice(5, 25)), snap.error || '')
+  check('snapshot points at the token text, the glued cell and the Bearer line', refs.length >= 3 && text.includes('Authorization: Bearer [secret: save_secret ref') && text.includes('View account 8a1b2c3d4e5f60718293a4b5c6d7e8f9'), JSON.stringify(refs))
+  for (const r of refs) {
+    const saved = await cmd({ op: 'save_secret', ref: r, secretTarget: 'e2e-token' })
+    check(`save_secret ref ${r} reads the live token`, saved.ok === true && saved.value === token, saved.ok ? (saved.value === token ? 'same value' : 'value differs') : saved.error)
+  }
+}
 // off-allowlist navigation refused, screenshot refused off the allowlist
 const offnav = await cmd({ op: 'cdp', method: 'Page.navigate', params: { url: 'https://example.com/' } })
 check('navigate off allowlist refused', !offnav.ok && /not allowed/.test(offnav.error), offnav.error)
