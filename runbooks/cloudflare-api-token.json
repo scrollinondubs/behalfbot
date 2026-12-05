@@ -1,0 +1,19 @@
+{
+  "id": "cloudflare-api-token",
+  "task": "Cloudflare dashboard (the customer's own account): create one scoped API token for their agent, limited to Pages hosting and DNS on one named zone, and store it straight in the agent's vault",
+  "allow": ["dash.cloudflare.com"],
+  "start_url": "https://dash.cloudflare.com/profile/api-tokens",
+  "steps": [
+    { "id": "signin", "human": "Sign in to Cloudflare in this tab. Press Done when you see API Tokens." },
+    { "id": "inspect", "do": "API Tokens page: report the existing tokens (names only) and the account and zones visible. Change nothing." },
+    { "id": "create", "do": "Create Token > Create Custom Token. Name it as Jax gives in the chat. Permissions: Account > Cloudflare Pages > Edit; Zone > DNS > Edit; Zone > Zone > Read. Account Resources: the customer's one account. Zone Resources: Include > Specific zone > the zone Jax gives in the chat, nothing else. No IP filtering, no TTL unless Jax says so. On the summary, check it lists exactly those three permissions on that zone before creating." },
+    { "id": "save-token", "do": "On the token-created page, save the token value with save_secret under the vault item name Jax gives in the chat. Never print it, never copy it into the chat." },
+    { "id": "verify", "do": "Report that the token appears in the API Tokens list with the right name. Do not roll, edit or delete any other token." }
+  ],
+  "accept": "One new token, named for the agent, with only Pages Edit plus DNS Edit and Zone Read on the one named zone, saved to the agent's vault. No other token, setting, member or billing change.",
+  "notes": [
+    "Never touch billing, plans, members, domains or existing tokens.",
+    "If Cloudflare asks to verify the email or add 2FA, that happens outside the tab: hand it to the customer.",
+    "Cloudflare shows the token once. If save_secret fails, stop and tell Jax rather than revealing it again; roll it only with the customer watching."
+  ]
+}
