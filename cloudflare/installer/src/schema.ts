@@ -130,6 +130,14 @@ export const HOMEWORK_LABELS: Record<string, string> = {
   agent_github: 'Create a GitHub account for your agent and add its token',
 }
 
+// Shown in the homework list like the rest, but never gates the start or the
+// slot: an install runs without it, and the agent repo step catches up later.
+export const ADVISORY_HOMEWORK: ReadonlySet<string> = new Set(['agent_github'])
+
+export function gatingHomework<T extends { item: string }>(rows: T[]): T[] {
+  return rows.filter((h) => !ADVISORY_HOMEWORK.has(h.item))
+}
+
 export const FOLLOWUP_KINDS = ['review', 'followup', 'ask', 'reminder'] as const
 export type FollowupKind = (typeof FOLLOWUP_KINDS)[number]
 export const FOLLOWUP_STATES = ['open', 'done', 'dropped'] as const

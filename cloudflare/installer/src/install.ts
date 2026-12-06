@@ -16,6 +16,8 @@ import {
   type HomeworkState,
 } from './rules.ts'
 import {
+  gatingHomework,
+  ADVISORY_HOMEWORK,
   HOMEWORK_ITEMS,
   HOMEWORK_LABELS,
   INSTALL_DDL,
@@ -368,7 +370,7 @@ export class InstallCore {
     )
     await this.appendJournal('note', `homework ${item} -> ${state}`)
     if (state === 'green') {
-      const done = allGreen(this.homework().map((h) => h.state))
+      const done = !ADVISORY_HOMEWORK.has(item) && allGreen(gatingHomework(this.homework()).map((h) => h.state))
       await this.say(r.channel_id, `✓ ${HOMEWORK_LABELS[item] ?? item}${done ? "\n\nThat's the last one. Homework's done." : ''}`)
     }
     return { status: 200, body: { install_id: r.install_id, homework: this.homework() } }
@@ -761,7 +763,7 @@ export class InstallCore {
   }
 
   private async applyStartRule(r: InstallRow, now: number): Promise<void> {
-    const hw = this.homework()
+    const hw = gatingHomework(this.homework())
     const d = startDecision({ now, scheduledAt: r.scheduled_at as number, homework: hw.map((h) => h.state) })
     if (d.action === 'wait_slot') return
     await this.d.kv.delete(K.startNextCheck)

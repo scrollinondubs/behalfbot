@@ -84,7 +84,9 @@ personal credentials.
 **GitHub, on a managed install:** create a GitHub account for the agent itself and
 put its classic PAT in the vault as `Behalf.bot - GitHub PAT` (below). The
 installer's homework list shows this as "Create a GitHub account for your agent
-and add its token" (`agent_github`). Once the token is on the box, the installer
+and add its token" (`agent_github`). It is advisory: it never blocks the install
+slot or the start, so an install runs without it and the repo is set up whenever
+the token arrives. Once the token is on the box, the installer
 creates a private `<agent>/behalfbot-<name>` repo under that account, invites the
 operator's GitHub user with push access, and pushes the install directory to it
 (`chassis/scripts/provision-agent-repo.sh`). That repo is where the agent's own

@@ -187,7 +187,7 @@ test('agentRepoCommand: parses in sh as one docker exec with two env values and 
   }
 })
 
-test('homework: agent_github is on every new install and gates the start like the rest', async () => {
+test('homework: agent_github is on every new install and shown in the list', async () => {
   const w = makeWorld()
   const { body, core } = await createInstall(w, { ...STRIPE, purchase_id: 77 })
   const j = await journal(w, body.install_id)
