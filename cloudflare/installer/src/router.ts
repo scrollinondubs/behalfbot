@@ -12,6 +12,14 @@
 //   POST  /installs/:id/hetzner-server  admin bearer  creates the box in the customer's project
 //   POST  /installs/:id/probe           admin bearer  {check: true|uname|installer_key_present}
 //   POST  /installs/:id/close           admin bearer  close now (what GC does at day 14)
+//   POST  /installs/:id/agent-repo      admin bearer  the agent's own private repo (provision-agent-repo.sh)
+//
+// Operator follow-ups (followups.ts). Operator-only, so admin bearer only:
+// the site bearer belongs to the customer-facing site.
+//   GET   /installs/:id/followups       admin bearer
+//   POST  /installs/:id/followups       admin bearer  {kind, note, due_at?}
+//   PATCH /installs/:id/followups/:fid  admin bearer  {state?, note?, due_at?}
+//   GET   /followups?due_before=&state= admin bearer  every install's, from the registry copy
 //
 // Browser autopilot (autopilot.ts):
 //   POST   /installs/:id/autopilot/code  admin bearer  {runbook?} -> pairing code XXX-XXX
@@ -39,8 +47,10 @@ import { bearerMatches } from './auth.ts'
 import { INSTALL_ID_RE } from './ids.ts'
 import { parseCreate, parsePatch, type CreatePayload } from './payload.ts'
 import { PROBES, type Probe } from './install.ts'
-import { INSTALL_STATUSES, type InstallListing, type InstallStatus } from './schema.ts'
+import { INSTALL_STATUSES, type FollowupState, type InstallListing, type InstallStatus } from './schema.ts'
 import type { InstallerSecrets, Reply } from './types.ts'
+import { FOLLOWUP_ID_RE, parseFollowupCreate, parseFollowupPatch, parseFollowupQuery, type FollowupCreate, type FollowupPatch } from './followups.ts'
+import type { FollowupListing } from './registry.ts'
 import { DRIVER_RUNBOOKS, FOS_CUSTOMER_RE, SESSION_RE, type Out } from './autopilot.ts'
 
 export interface InstallApi {
@@ -54,6 +64,10 @@ export interface InstallApi {
   probe(check: Probe): Promise<Reply>
   closeByAdmin(): Promise<Reply>
   journalView(): Promise<Reply> | Reply
+  listFollowups(): Promise<Reply> | Reply
+  createFollowup(f: FollowupCreate): Promise<Reply>
+  patchFollowup(id: number, p: FollowupPatch): Promise<Reply>
+  provisionAgentRepo(): Promise<Reply>
 }
 
 export interface AutopilotApi {
@@ -73,6 +87,7 @@ export interface RouterDeps {
   env: Pick<InstallerSecrets, 'INSTALLER_SITE_SECRET' | 'INSTALLER_ADMIN_SECRET' | 'AUTOPILOT_DRIVER_SECRET'>
   reserve(p: CreatePayload): Promise<{ install_id: string; created: boolean }>
   list(filter: string): Promise<InstallListing[]>
+  followups(state: FollowupState | 'all', dueBefore: number | null): Promise<FollowupListing[]>
   exists(installId: string): Promise<boolean>
   install(installId: string): InstallApi
   autopilot(): AutopilotApi
@@ -127,14 +142,26 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
     return autopilotRoute(req, url, deps, admin, () => bearerMatches(auth, deps.env.AUTOPILOT_DRIVER_SECRET))
   }
 
-  const m = /^\/installs\/([^/]+)(\/journal|\/homework|\/server|\/finish|\/hetzner-token|\/hetzner-server|\/probe|\/close)?$/.exec(url.pathname)
+  if (url.pathname === '/followups') {
+    if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405)
+    if (!(await admin())) return json({ error: 'unauthorized' }, 401)
+    const q = parseFollowupQuery(url.searchParams)
+    if (!q.ok) return json({ error: q.error }, 400)
+    return json({ followups: await deps.followups(q.value.state, q.value.dueBefore) })
+  }
+
+  const f = /^\/installs\/([^/]+)\/followups(?:\/([^/]+))?$/.exec(url.pathname)
+  if (f) return followupRoute(req, f[1], f[2], deps, admin)
+
+  const m = /^\/installs\/([^/]+)(\/journal|\/homework|\/server|\/finish|\/hetzner-token|\/hetzner-server|\/probe|\/close|\/agent-repo)?$/.exec(url.pathname)
   if (!m) return json({ error: 'not_found' }, 404)
   const [, id, sub] = m
 
   const route = `${req.method} ${sub ?? ''}`
   const needsSite = route === 'PATCH '
   const needsAdmin = route === 'GET /journal' || route === 'POST /homework' || route === 'POST /server' || route === 'POST /finish' ||
-    route === 'PUT /hetzner-token' || route === 'POST /hetzner-server' || route === 'POST /probe' || route === 'POST /close'
+    route === 'PUT /hetzner-token' || route === 'POST /hetzner-server' || route === 'POST /probe' || route === 'POST /close' ||
+    route === 'POST /agent-repo'
   if (!needsSite && !needsAdmin) return json({ error: 'not_found' }, 404)
   if (!(await (needsSite ? site() : admin()))) return json({ error: 'unauthorized' }, 401)
   if (!INSTALL_ID_RE.test(id) || !(await deps.exists(id))) return json({ error: 'not_found' }, 404)
@@ -151,6 +178,10 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
   }
   if (route === 'POST /close') {
     const r = await inst.closeByAdmin()
+    return json(r.body, r.status)
+  }
+  if (route === 'POST /agent-repo') {
+    const r = await inst.provisionAgentRepo()
     return json(r.body, r.status)
   }
 
@@ -187,6 +218,37 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
     }
     r = await inst.pinServer(body.server_ip, body.host_key_fp)
   }
+  return json(r.body, r.status)
+}
+
+// Same order as the install routes: unknown route 404, then 401, then an
+// unknown install or followup 404.
+async function followupRoute(req: Request, id: string, fid: string | undefined, deps: RouterDeps, admin: () => Promise<boolean>): Promise<Response> {
+  const known = (!fid && (req.method === 'GET' || req.method === 'POST')) || (fid !== undefined && req.method === 'PATCH')
+  if (!known) return json({ error: 'not_found' }, 404)
+  if (!(await admin())) return json({ error: 'unauthorized' }, 401)
+  if (!INSTALL_ID_RE.test(id) || !(await deps.exists(id))) return json({ error: 'not_found' }, 404)
+  if (fid !== undefined && !FOLLOWUP_ID_RE.test(fid)) return json({ error: 'no such followup' }, 404)
+  const inst = deps.install(id)
+  if (req.method === 'GET') {
+    const r = await inst.listFollowups()
+    return json(r.body, r.status)
+  }
+  let raw: unknown
+  try {
+    raw = await readJson(req)
+  } catch {
+    return json({ error: 'invalid JSON body' }, 400)
+  }
+  if (req.method === 'POST') {
+    const p = parseFollowupCreate(raw)
+    if (!p.ok) return json({ error: p.error }, 400)
+    const r = await inst.createFollowup(p.value)
+    return json(r.body, r.status)
+  }
+  const p = parseFollowupPatch(raw)
+  if (!p.ok) return json({ error: p.error }, 400)
+  const r = await inst.patchFollowup(Number(fid), p.value)
   return json(r.body, r.status)
 }
 

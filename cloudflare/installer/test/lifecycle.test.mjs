@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ENV, CUSTOMER_ID, PIN, DAY_MS, makeWorld, createInstall } from './helpers.mjs'
 import { removeKeyCommand } from '../src/install.ts'
+import { HOMEWORK_ITEMS } from '../src/schema.ts'
 
 const esc = ENV.DISCORD_ESCALATION_CHANNEL_ID
 const MIN_MS = 60_000
@@ -14,7 +15,7 @@ async function scheduled(w, inMs = DAY_MS) {
 }
 
 async function greenAll(core) {
-  for (const h of ['discord_bot', 'claude_plan', 'hetzner_token', 'openai_key', 'agent_gmail']) await core.setHomework(h, 'green')
+  for (const h of HOMEWORK_ITEMS) await core.setHomework(h, 'green')
 }
 
 test('start rule: at the slot with homework green, the run starts', async () => {
@@ -28,6 +29,19 @@ test('start rule: at the slot with homework green, the run starts', async () => 
   assert.ok(notes.some((b) => /run started/.test(b)))
   // The runbook agent is a TODO, so the stub hands the run to a human.
   assert.equal(core.row().status, 'needs_human')
+})
+
+test('start rule: agent_github is advisory; every other item green starts the run with it pending', async () => {
+  const w = makeWorld()
+  const { core, id, channel, slot } = await scheduled(w)
+  for (const h of HOMEWORK_ITEMS) if (h !== 'agent_github') await core.setHomework(h, 'green')
+  assert.equal(core.journalView().body.homework.find((h) => h.item === 'agent_github').state, 'pending')
+  assert.ok(w.discord.posts(channel).some((p) => /Homework's done/.test(p)), 'the last gating item closes the homework')
+  w.clock.ms = slot * 1000
+  await core.onAlarm()
+  assert.equal(await w.stores.get(id).get('run_started_at'), slot)
+  assert.ok(core.journalView().body.journal.some((j) => /run started/.test(j.body)))
+  assert.ok(!w.discord.posts(channel).some((p) => /still need doing/.test(p)))
 })
 
 test('start rule: homework not green posts once, rechecks every 15 min, escalates after 2h', async () => {

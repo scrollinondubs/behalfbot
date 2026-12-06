@@ -31,6 +31,30 @@ Linux user the install runs as, `<agent container>` its chassis container,
 `<guild id>` the principal's Discord server, `<channel id>` the shared channel,
 `<agent bot id>` and `<operator bot id>` the two bots' Discord user IDs.
 
+## Where install work lives
+
+Four places, each for one kind of work (decided 2026-12-06: per-install
+operator tasks no longer go into the operator's own repo as GitHub issues).
+
+- **The install's own repo** holds the agent's work. Each managed install gets a
+  private `<agent github user>/behalfbot-<name>` repo, created at provisioning
+  under the agent's own account, with `<operator>` invited as a collaborator
+  (`chassis/scripts/provision-agent-repo.sh`, run by the installer once the
+  agent's GitHub token is on the box). Issues, PRs and review rulings for the
+  agent go here. The agent reads them through the `github-notifications`
+  heartbeat.
+- **Installer followups** hold `<operator>`'s own obligations for an install:
+  a review to do, a check-in, a question to ask, a reminder. They live in the
+  installer Worker (`/installs/:id/followups`, and `GET /followups?due_before=`
+  for the daily check; see `cloudflare/installer/README.md`). They are
+  operator-only: never shown to the customer and never posted to their channel.
+- **The chassis repo** (`scrollinondubs/behalfbot`) gets systemic lessons: a
+  bug or gap that would hit every install. File it there, fix it there, and
+  update this doc or the runbooks.
+- **Never the operator's personal repo.** An install's tasks, notes or lessons
+  do not go into `<operator>`'s or `<principal>`'s own repo as issues. The agent
+  cannot see them there.
+
 ## 0. Before you start
 
 - [ ] `<principal>` has approved the project and named the installer channel it lives in.
@@ -40,6 +64,10 @@ Linux user the install runs as, `<agent container>` its chassis container,
 - [ ] You have SSH to `<agent host>`: `ssh -i ~/.ssh/<operator key> root@<agent host>`.
 
 ## 1. Plan the project in a repo the agent can live in
+
+This is the shared project repo for a build the operator plans. It is not the
+install's own repo, which the installer creates under the agent's account (see
+"Where install work lives" above).
 
 **Where the repo goes.**
 - Create it **private, under the operator's own GitHub account**.

@@ -82,6 +82,8 @@ on:
       - 'chassis/scripts/test-operator-inbox.sh'
       - 'chassis/scripts/gather-github-notifications.sh'
       - 'chassis/scripts/test-github-notifications.sh'
+      - 'chassis/scripts/provision-agent-repo.sh'
+      - 'chassis/scripts/test-provision-agent-repo.sh'
       - 'chassis/.claude/hooks/guardrails.sh'
       - 'chassis/HEARTBEATS.md.template'
       - 'chassis/scheduled-tasks/operator-inbox-prompt.md'
@@ -169,6 +171,8 @@ on:
       - 'chassis/scripts/test-operator-inbox.sh'
       - 'chassis/scripts/gather-github-notifications.sh'
       - 'chassis/scripts/test-github-notifications.sh'
+      - 'chassis/scripts/provision-agent-repo.sh'
+      - 'chassis/scripts/test-provision-agent-repo.sh'
       - 'chassis/.claude/hooks/guardrails.sh'
       - 'chassis/HEARTBEATS.md.template'
       - 'chassis/scheduled-tasks/operator-inbox-prompt.md'
@@ -206,6 +210,16 @@ jobs:
       # emits {count, items}, every failure is count 0 with a distinct error,
       # and the token never reaches argv or the output.
       - run: bash chassis/scripts/test-github-notifications.sh
+
+  provision-agent-repo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Per-install work belongs in the agent's own repo, not the operator's.
+      # Stubs curl for the GitHub API and pushes to a local bare repo: proves
+      # the repo is private, re-runs change nothing, nothing secret-shaped is
+      # committed, and the token never reaches argv, .git/config or output.
+      - run: bash chassis/scripts/test-provision-agent-repo.sh
 
   baked-image-update:
     runs-on: ubuntu-latest

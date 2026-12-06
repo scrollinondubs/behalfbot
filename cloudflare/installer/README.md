@@ -39,7 +39,8 @@ Behalfbot-site (Vercel)
 | `src/index.ts` | Thin shell: DO classes, container class, Worker entry. The only file that imports Cloudflare runtime modules. |
 | `src/router.ts` | Routes and auth. |
 | `src/install.ts` | One install's state machine: create, slot, start rule, caps, GC, close, the `exec` seam. |
-| `src/registry.ts` | Cross-install index for idempotency and `GET /installs`. |
+| `src/registry.ts` | Cross-install index for idempotency, `GET /installs` and `GET /followups`. |
+| `src/followups.ts` | Request parsing for operator followups. |
 | `src/rules.ts` | Pure timing and cap rules (start rule, GC, $40 / 4h caps). |
 | `src/transport.ts` | `BoxTransport` (CONTRACT.md Interface 3) and the SSH implementation's Worker side. |
 | `src/redact.ts` | Redaction applied to every journal row and Discord post. |
@@ -63,6 +64,11 @@ Behalfbot-site (Vercel)
 | `POST /installs/:id/probe` | admin | `{"check": "true" or "uname" or "installer_key_present"}` runs one fixed command on the pinned box. There is no route for arbitrary commands. |
 | `POST /installs/:id/close` | admin | Closes now: what GC does at day 14. |
 | `POST /installs/:id/finish` | admin | `{"status": "done" or "failed"}` starts the GC clock. Stand-in until the runbook agent exists. |
+| `POST /installs/:id/agent-repo` | admin | Gives the agent its own private repo (see below). Stand-in until the runbook agent calls it. |
+| `GET /installs/:id/followups` | admin | This install's operator followups. |
+| `POST /installs/:id/followups` | admin | `{"kind", "note", "due_at"?}` creates one. `201`. |
+| `PATCH /installs/:id/followups/:fid` | admin | Any of `{"state", "note", "due_at"}`. `due_at: null` clears the date. |
+| `GET /followups?due_before=<unix>&state=open` | admin | Every install's followups, for the operator's daily check (see below). |
 
 All three bearers (site, admin, and the FounderOS driver below) use the same
 constant-time compare, and an unset secret matches nothing.
@@ -70,7 +76,7 @@ constant-time compare, and an unset secret matches nothing.
 ## Behaviour
 
 - **Idempotency.** On `purchase_id`, and on `discord_user_id` for `source=admin` while that install is not closed. If Discord fails during create, the reply is `502` and the next POST for the same purchase retries on the same install.
-- **Start rule.** The alarm fires at `scheduled_at`. If every homework item is green, the run starts. If not, the bot posts once in the channel, rechecks every 15 minutes, and escalates 2h after the slot. A `needs_human` install whose run never started can be rebooked with PATCH.
+- **Start rule.** The alarm fires at `scheduled_at`. If every homework item is green, the run starts. `agent_github` is advisory (`ADVISORY_HOMEWORK` in `src/schema.ts`): it is listed like the rest but never gates the start. If not, the bot posts once in the channel, rechecks every 15 minutes, and escalates 2h after the slot. A `needs_human` install whose run never started can be rebooked with PATCH.
 - **Caps.** Spend is $40 per install (`spend_usd_cents`) and the wall clock is 4h from run start. Hitting either sets `needs_human` and escalates.
 - **Escalation.** Posts to `DISCORD_ESCALATION_CHANNEL_ID` with the install, step, attempts and journal link. The customer is told there is nothing for them to do, unless they are the blocker.
 - **GC.** This only applies once an install is `done` or `failed`. The bot warns at day 11 and closes at day 14 after the later of the finish time and the customer's last message. Any message from the customer resets the clock. If the channel cannot be read, nothing closes and it retries in an hour.
@@ -78,6 +84,50 @@ constant-time compare, and an unset secret matches nothing.
 - **Secrets.** A secret only goes to the box as `run(cmd, { stdin })`. A command whose text contains a known secret is refused. Output is redacted before it is journaled or returned. All journal rows and Discord posts pass through the same redactor: exact stdin values in raw, base64 and URL-encoded form, plus common token shapes.
 - **Server create.** Uses the customer's own token, in their own project: `cx23`, `nbg1`, `ubuntu-24.04`, IPv4 and IPv6. Our per-install public key goes in through a project SSH key object, which also stops Hetzner emailing a root password, and that object is deleted right after create. The host key is an ed25519 pair generated in the Worker and installed by cloud-init (`ssh_keys`), so `host_key_fp` is pinned before the box first answers: verified by construction, not trust on first use. The host private key goes only to Hetzner's user_data; it is not stored or journaled. The token stays in DO storage until close (TODO: move it to the box vault once that exists).
 - **Host pinning.** `server_ip` must be a literal IP and `host_key_fp` a `SHA256:` fingerprint. The container keyscans the host and refuses unless its ed25519 key matches the pin. It then connects with that key as the only known host and `StrictHostKeyChecking=yes`. The Worker also refuses any answer that does not confirm the pinned fingerprint.
+
+## Operator followups (`src/followups.ts`)
+
+The operator's own obligations for an install: a PR to review, a check-in, a
+question to ask, a reminder. They replace GitHub issues in the operator's own
+repo (`docs/managed-install-agent-collab.md`, "Where install work lives").
+
+- **Operator-only.** Admin bearer on every route; the site bearer (the
+  customer-facing site) gets 401. Nothing is posted to the customer's channel
+  and the note text is not journaled.
+- **Table.** `install_followup` in each InstallDO (`src/schema.ts`): `kind` is
+  `review`, `followup`, `ask` or `reminder`; `state` is `open`, `done` or
+  `dropped`; `note` is at most 2000 characters; `due_at` is unix seconds or
+  null. Ids count up per install, so a followup is named by install id plus id.
+- **Cross-install list.** The registry keeps `followup_index`, a copy each
+  InstallDO pushes after every followup change, the same way `install_index`
+  copies the listing columns. Each push replaces that install's whole set, so a
+  push that failed (journaled as such, and the reply says `indexed: false`) is
+  repaired by the next change. `state` is `open` (default), `done`, `dropped`
+  or `all`. With `due_before`, a followup with no `due_at` counts as due now and
+  is always included, so an undated obligation is not lost from the daily check.
+  Rows carry `customer_name` and `install_status`, and come back undated first,
+  then by `due_at`.
+- **Close.** Closing an install leaves its followups in place and editable.
+
+## The agent's own repo (`POST /installs/:id/agent-repo`)
+
+Runs `chassis/scripts/provision-agent-repo.sh` inside the install's chassis
+container (`docker exec ... behalfbot`, as the install user), over the same
+`exec` seam as everything else. The script reads the agent's `GITHUB_PAT` from
+the box (hydrated from the vault item `Behalf.bot - GitHub PAT`); the Worker
+never sees the token. It creates a private `<agent>/behalfbot-<first name or
+install id>` repo under the agent's account, invites `OPERATOR_GITHUB_LOGIN`
+(a plain Worker var, default `jacketyjax`) as a collaborator, `git init`s
+`CUSTOMER_HOME` if needed with a `.gitignore` that keeps secrets, vault caches,
+`inbox/`, logs, state and data out, refuses to commit anything secret-shaped,
+and pushes the first commit. Re-running is safe.
+
+- `200 {"status":"ok", ...}`: journaled, and the `agent_github` homework item
+  turns green (the customer sees only that tick).
+- `200 {"status":"skipped"}`: no token on the box yet. Journaled as a skip;
+  nothing else changes.
+- `502 {"status":"error","stage"}`: the script refused or failed. Journaled.
+- `409`: no server pinned, or the install is closed.
 
 ## Browser autopilot (`src/autopilot.ts`)
 
@@ -183,6 +233,7 @@ change).
 
 - **Runbook agent** (build step 5): per-step `claude -p` runs with `exec` as the only tool. `startRun` currently escalates to a human, and `chargeSpend` / `finish` are ready for it.
 - **Key form** (build step 4): the per-install page that writes secrets through to the box vault and turns homework green. Until then, use `POST /installs/:id/homework`.
+- **Agent repo trigger**: nothing calls `provisionAgentRepo` on its own yet. The runbook agent should call it after vault hydration puts `GITHUB_PAT` on the box; until then an admin calls `POST /installs/:id/agent-repo`.
 - **Stripe installs with no Discord id**: the channel is created bot-only if `discord_username` does not resolve. Adding the customer later is not wired yet.
 
 ## Secrets
@@ -199,6 +250,9 @@ The secret set is closed. Customer secrets live in per-install DO storage, never
 | `INSTALLER_ADMIN_SECRET` | Bearer for the admin routes and the journal link. |
 
 | `AUTOPILOT_DRIVER_SECRET` | Optional. Bearer for the FounderOS executor shim, limited as described under "The FounderOS driver bearer". The same value is set on `behalfbot-executor`. Unset means no driver bearer exists. |
+
+`OPERATOR_GITHUB_LOGIN` is a plain var in `wrangler.jsonc`, not a secret: the
+GitHub login invited to each agent's repo. Unset means `jacketyjax`.
 
 Mint the bearers fresh (32+ random bytes each, never one value for two of
 them) and store them in Vaultwarden. The driver bearer goes in as

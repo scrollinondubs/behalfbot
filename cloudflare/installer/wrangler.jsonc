@@ -51,6 +51,11 @@
   ],
   "observability": {
     "enabled": true
+  },
+  // Not a secret: the GitHub login invited to each agent's own repo
+  // (POST /installs/:id/agent-repo).
+  "vars": {
+    "OPERATOR_GITHUB_LOGIN": "jacketyjax"
   }
   // Secrets (set via `wrangler secret put <NAME>`, never in this file). The
   // set is closed; customer secrets are per-install DO storage, never here.
