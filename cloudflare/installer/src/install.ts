@@ -541,18 +541,19 @@ export class InstallCore {
     const r = this.row()
     if (!r) return { status: 404, body: { error: 'not_found' } }
     const now = this.nowS()
-    this.d.sql.exec(
-      "INSERT INTO install_followup (install_id, due_at, kind, note, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'open', ?, ?)",
-      r.install_id,
-      f.due_at,
-      f.kind,
-      f.note,
-      now,
-      now,
-    )
-    const id = (this.d.sql.exec('SELECT last_insert_rowid() AS id').toArray()[0] as { id: number }).id
+    const row = this.d.sql
+      .exec(
+        "INSERT INTO install_followup (install_id, due_at, kind, note, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'open', ?, ?) RETURNING *",
+        r.install_id,
+        f.due_at,
+        f.kind,
+        f.note,
+        now,
+        now,
+      )
+      .toArray()[0] as FollowupRow
     const indexed = await this.pushFollowups(r.install_id)
-    return { status: 201, body: { followup: this.followup(id), indexed } }
+    return { status: 201, body: { followup: row, indexed } }
   }
 
   async patchFollowup(id: number, p: FollowupPatch): Promise<Reply> {

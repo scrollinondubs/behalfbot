@@ -74,9 +74,18 @@ cat "$state/code"
 STUB
 chmod +x "$BIN/curl"
 
+# A git shim in front of real git: records every invocation's argv, so the
+# token can be shown never to be on a git command line either.
+REAL_GIT="$(command -v git)"
+cat > "$BIN/git" <<SHIM
+#!/usr/bin/env bash
+printf '%s\n' "\$@" >> "\${STUB_STATE:?}/git-argv"
+exec "$REAL_GIT" "\$@"
+SHIM
+chmod +x "$BIN/git"
+
 JQ_DIR="$(dirname "$(command -v jq)")"
-GIT_DIR_BIN="$(dirname "$(command -v git)")"
-SAFE_PATH="$BIN:$JQ_DIR:$GIT_DIR_BIN:/usr/bin:/bin"
+SAFE_PATH="$BIN:$JQ_DIR:/usr/bin:/bin"
 TOKEN="ghp_TESTTOKEN0123456789abcdefABCDEF"
 
 # Fresh case dir: STATE (stub), HOME_DIR (CUSTOMER_HOME), GH (bare remotes).
@@ -121,6 +130,7 @@ run() {
         GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$@" bash "$SUT"
 }
 calls() { cat "$STATE/calls" 2>/dev/null; }
+no_writes() { if grep -qE '^(POST|PUT) ' "$STATE/calls" 2>/dev/null; then bad "$1: a write reached GitHub before the local refusal"; else ok; fi; }
 pushed_files() { git --git-dir="$GH/agentbot/behalfbot-test.git" ls-tree -r --name-only main 2>/dev/null | sort | paste -sd ' ' -; }
 
 # ---- 1. no token: skipped, no API call --------------------------------------------
@@ -149,6 +159,8 @@ check "$(jq -r .name "$STATE/data.$post_n")" behalfbot-test "fresh: repo name"
 grep -qF "Authorization: Bearer $TOKEN" "$STATE/headers.1" && ok || bad "fresh: token not sent in the header file"
 for a in "$STATE"/argv.*; do absent "$a" "fresh: curl argv"; done
 absent "$HOME_DIR/.git/config" "fresh: .git/config"
+absent "$STATE/git-argv" "fresh: git argv"
+grep -qx push "$STATE/git-argv" && ok || bad "fresh: the git shim did not see the push"
 [[ "$out" == *"$TOKEN"* ]] && bad "fresh: token in output" || ok
 check "$(git --git-dir="$GH/agentbot/behalfbot-test.git" grep -c -F "$TOKEN" main 2>/dev/null | wc -l | tr -d ' ')" 0 "fresh: token not in pushed tree"
 for r in '.env' '.env.*' '!.env.example' '.mcp.json' 'inbox/' 'logs/' 'data/' 'state/' 'memory/' 'rbw/'; do
@@ -188,6 +200,7 @@ out="$(run)"
 check "$(jq -r .status <<<"$out")" error "public repo: status"
 check "$(jq -r .stage <<<"$out")" repo "public repo: stage"
 check "$(pushed_files)" "" "public repo: nothing pushed"
+no_writes "public repo"
 [[ -d "$HOME_DIR/.git" ]] && bad "public repo: CUSTOMER_HOME touched" || ok
 
 # ---- 6. an existing .gitignore is kept and appended to -----------------------------
@@ -208,17 +221,20 @@ check "$(jq -r .stage <<<"$out")" secrets "token shape: refused"
 git -C "$HOME_DIR" rev-parse -q --verify HEAD >/dev/null && bad "token shape: a commit was made" || ok
 check "$(git -C "$HOME_DIR" diff --cached --name-only | wc -l | tr -d ' ')" 0 "token shape: index reset"
 check "$(pushed_files)" "" "token shape: nothing pushed"
+no_writes "token shape"
 
 setup 7b; seed_home; fresh_routes
 printf 'key=%s\n' "$TOKEN" > "$HOME_DIR/settings.conf"
 out="$(run)"
 check "$(jq -r .stage <<<"$out")" secrets "token value in a file: refused"
 [[ "$out" == *"$TOKEN"* ]] && bad "token value in a file: token in output" || ok
+no_writes "token value in a file"
 
 setup 7c; seed_home; fresh_routes
 mkdir -p "$HOME_DIR/keys"; printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n' > "$HOME_DIR/keys/box"
 out="$(run)"
 check "$(jq -r .stage <<<"$out")" secrets "private key: refused"
+no_writes "private key"
 
 # ---- 8. origin already points elsewhere: left alone ---------------------------------
 setup 8; seed_home; fresh_routes
@@ -227,6 +243,7 @@ out="$(run)"
 check "$(jq -r .stage <<<"$out")" remote "other origin: refused"
 check "$(git -C "$HOME_DIR" remote get-url origin)" https://github.com/someone/else.git "other origin: unchanged"
 check "$(pushed_files)" "" "other origin: nothing pushed"
+no_writes "other origin"
 
 # ---- 9. an existing repo with history is pushed as is -------------------------------
 setup 9; seed_home; fresh_routes
@@ -238,6 +255,26 @@ check "$(jq -r .status <<<"$out")" ok "existing history: status ($out)"
 check "$(jq -r .commit <<<"$out")" existing "existing history: no new commit"
 check "$(jq -r .git_init <<<"$out")" false "existing history: no git init"
 check "$(pushed_files)" "README.md" "existing history: pushed as is"
+
+# ---- 9b. a secret in an earlier commit refuses the push, even if the tip is clean
+setup 9b; seed_home; fresh_routes
+git -C "$HOME_DIR" init -q -b main
+printf 'pat=%s\n' "$TOKEN" > "$HOME_DIR/old.conf"
+git -C "$HOME_DIR" add old.conf && git -C "$HOME_DIR" -c user.name=t -c user.email=t@t commit -q -m leak
+git -C "$HOME_DIR" rm -q old.conf && git -C "$HOME_DIR" -c user.name=t -c user.email=t@t commit -q -m cleanup
+out="$(run)"
+check "$(jq -r .stage <<<"$out")" secrets "secret in history: refused"
+[[ "$out" == *"$TOKEN"* ]] && bad "secret in history: token in output" || ok
+check "$(pushed_files)" "" "secret in history: nothing pushed"
+no_writes "secret in history"
+
+setup 9c; seed_home; fresh_routes
+git -C "$HOME_DIR" init -q -b main
+mkdir -p "$HOME_DIR/cfg"; printf 'x\n' > "$HOME_DIR/cfg/.env"
+git -C "$HOME_DIR" add -f cfg/.env && git -C "$HOME_DIR" -c user.name=t -c user.email=t@t commit -q -m tracked-env
+out="$(run)"
+check "$(jq -r .stage <<<"$out")" secrets "tracked .env in history: refused"
+[[ "$(jq -r .error <<<"$out")" == *cfg/.env* ]] && ok || bad "tracked .env: names the path ($out)"
 
 # ---- 10. operator is the agent itself ------------------------------------------------
 setup 10; seed_home; fresh_routes
@@ -269,6 +306,15 @@ route PUT /repos/agentbot/behalfbot-test/collaborators/other-op 201 '{}'
 out="$(run OPERATOR_GITHUB_LOGIN=other-op)"
 check "$(jq -r .collaborator <<<"$out")" invited "custom operator: invited"
 grep -qx 'PUT /repos/agentbot/behalfbot-test/collaborators/other-op' "$STATE/calls" && ok || bad "custom operator: PUT went to the configured login"
+
+# ---- 14. the push credential helper hands git the token from the env -------------
+eval "$(grep -E '^helper=' "$SUT")"
+cred="$(printf 'protocol=https\nhost=github.com\n\n' \
+    | env -i PATH="/usr/bin:/bin:$(dirname "$REAL_GIT")" HOME="$TMP" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        PROVISION_GH_TOKEN=dummy-token-for-helper "$REAL_GIT" -c credential.helper= -c "credential.helper=$helper" credential fill 2>&1)"
+grep -qx 'password=dummy-token-for-helper' <<<"$cred" && ok || bad "credential helper: password not returned ($cred)"
+grep -qx 'username=x-access-token' <<<"$cred" && ok || bad "credential helper: username not returned"
+[[ "$helper" == *dummy* ]] && bad "credential helper: value baked into the helper text" || ok
 
 echo "test-provision-agent-repo: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

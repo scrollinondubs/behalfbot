@@ -110,29 +110,124 @@ AGENT_ID="$(jq -r '.id // empty' "$BODY" 2>/dev/null)"
 [[ "$AGENT_ID" =~ ^[0-9]+$ ]] || AGENT_ID=""
 FULL="$AGENT/$REPO_NAME"
 
-# ---- 2. the repo ----------------------------------------------------------------
-created=false
+# Order matters: GitHub reads, then every local check and the commit, and
+# only then the GitHub writes. A local refusal leaves no repo or invite behind.
+
+# ---- 2. does the repo exist (read only) ------------------------------------------
+need_create=false
 api GET "/repos/$FULL"
 case "$CODE" in
     200)
         [[ "$(jq -r '.private' "$BODY" 2>/dev/null)" == "true" ]] \
             || emit_error repo "$FULL already exists and is not private; refusing to push the install into it"
         ;;
-    404)
-        payload="$(jq -cn --arg n "$REPO_NAME" '{name: $n, private: true, auto_init: false, has_wiki: false, description: "Behalf.bot install workspace (private)"}')"
-        api POST /user/repos "$payload"
-        case "$CODE" in
-            201) created=true ;;
-            401|403) emit_error repo "github refused to create $FULL (HTTP $CODE): the token needs the repo scope" ;;
-            *) emit_error repo "creating $FULL returned HTTP $CODE" ;;
-        esac
-        [[ "$(jq -r '.private' "$BODY" 2>/dev/null)" == "true" ]] || emit_error repo "$FULL was created but is not private"
-        ;;
+    404) need_create=true ;;
     000) emit_error repo "github unreachable (network)" ;;
     *) emit_error repo "GET /repos/$FULL returned HTTP $CODE" ;;
 esac
 
-# ---- 3. the operator as collaborator --------------------------------------------
+# ---- 3. CUSTOMER_HOME as a repo -------------------------------------------------
+cd "$HOME_DIR" || emit_error git "cannot cd to $HOME_DIR"
+export GIT_TERMINAL_PROMPT=0
+TARGET="$GIT_BASE/$FULL.git"
+git_init=false
+top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [[ -n "$top" && "$(cd "$top" && pwd -P)" == "$(pwd -P)" ]]; then
+    current="$(git remote get-url origin 2>/dev/null || true)"
+    if [[ -n "$current" && "${current%.git}" != "${TARGET%.git}" ]]; then
+        emit_error remote "origin already points at another repo; leaving it alone. Push to $TARGET by hand if that is intended."
+    fi
+else
+    git init -q . || emit_error git "git init failed"
+    git symbolic-ref HEAD refs/heads/main
+    git_init=true
+fi
+
+# What never goes in the agent's repo: secrets, vault caches, the operator
+# inbox, logs, runtime state, fetched plugins and data dumps. Appended to an
+# existing .gitignore, never replacing it.
+IGNORE_RULES=(
+    '.env' '.env.*' '!.env.example' '.mcp.json' '.mcp.json.*' 'chassis-env.sh'
+    '*.key' '*.pem' 'id_rsa*' 'id_ed25519*' 'secrets/' '.vaultwarden-token' 'vw-items.json'
+    '.config/' '.local/' '.cache/' 'rbw/' '.claude/' '.ssh/' '.gnupg/'
+    'inbox/' 'logs/' 'data/' 'state/' 'temp/' 'tmp/' 'briefings/' 'memory/' 'backups/'
+    '*.db' '*.db-*' '*.sqlite' '*.sqlite3' '*.dump' '*.sql.gz' '*.tar.gz' '*.zip'
+    '/chassis/' 'vendored-plugins/' 'scheduled-tasks/*.json' '*.state.json' '*.log' '.DS_Store'
+)
+touch .gitignore
+missing=()
+for r in "${IGNORE_RULES[@]}"; do
+    grep -qxF -- "$r" .gitignore || missing+=("$r")
+done
+if [[ ${#missing[@]} -gt 0 ]]; then
+    {
+        [[ -s .gitignore && -n "$(tail -c1 .gitignore)" ]] && printf '\n'
+        printf '# Added by provision-agent-repo.sh: secrets, vault caches, inbox, logs and data stay out.\n'
+        printf '%s\n' "${missing[@]}"
+    } >> .gitignore
+fi
+
+# Paths and contents that must never leave the box, whatever .gitignore says:
+# a file tracked before its rule existed is not covered by the rule.
+DENY_PATHS='(^|/)(\.env(\..*)?|\.mcp\.json.*|chassis-env\.sh|[^/]*\.(pem|key)|id_(rsa|ed25519)[^/]*|\.vaultwarden-token|vw-items\.json)$|(^|/)(secrets|inbox|\.ssh|\.gnupg|\.claude|rbw)/'
+DENY_CONTENT='(^|[^A-Za-z0-9_-])(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-(proj-)?[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----'
+
+deny_names() { grep -E "$DENY_PATHS" | grep -vE '(^|/)\.env\.example$' || true; }
+
+# The index about to become the first commit. Prints offending paths, returns
+# 1 if any. The token reaches git grep through a pattern file, not argv.
+scan_staged() {
+    local hits
+    hits="$(git diff --cached --name-only | deny_names)"
+    hits+=$'\n'"$(git grep --cached -I -l -F -f <(printf '%s\n' "$TOK") 2>/dev/null || true)"
+    hits+=$'\n'"$(git grep --cached -I -l -E -e "$DENY_CONTENT" 2>/dev/null || true)"
+    hits="$(printf '%s\n' "$hits" | sed '/^$/d' | sort -u | head -20 | paste -sd ',' -)"
+    [[ -z "$hits" ]] && return 0
+    printf '%s' "$hits"
+    return 1
+}
+
+# Every commit an existing history would push, not just the tip.
+scan_history() {
+    local hits
+    hits="$(git log --format= --name-only HEAD | deny_names | sort -u | head -20 | paste -sd ',' -)"
+    if grep -qF -f <(printf '%s\n' "$TOK") < <(git log -p --format= HEAD); then hits+="${hits:+,}(the token itself, in a diff)"; fi
+    if grep -qE -e "$DENY_CONTENT" < <(git log -p --format= HEAD); then hits+="${hits:+,}(a token or private key shape, in a diff)"; fi
+    [[ -z "$hits" ]] && return 0
+    printf '%s' "$hits"
+    return 1
+}
+
+if ! git rev-parse -q --verify HEAD >/dev/null; then
+    [[ -n "$(git config user.email || true)" ]] || git config user.email "${AGENT_ID:+$AGENT_ID+}$AGENT@users.noreply.github.com"
+    [[ -n "$(git config user.name || true)" ]] || git config user.name "$AGENT"
+    git add -A >/dev/null 2>&1 || emit_error git "git add failed"
+    if ! bad="$(scan_staged)"; then
+        git reset -q
+        emit_error secrets "refusing to commit: secret-shaped files or content staged in: $bad. Add them to .gitignore and run this again."
+    fi
+    git commit -q --allow-empty -m "Initial commit: Behalf.bot install workspace" || emit_error git "initial commit failed"
+    commit=created
+else
+    if ! bad="$(scan_history)"; then
+        emit_error secrets "refusing to push: the existing history has secret-shaped files or content: $bad"
+    fi
+    commit=existing
+fi
+
+# ---- 4. GitHub writes: the repo, then the operator as collaborator --------------
+created=false
+if [[ "$need_create" == true ]]; then
+    payload="$(jq -cn --arg n "$REPO_NAME" '{name: $n, private: true, auto_init: false, has_wiki: false, description: "Behalf.bot install workspace (private)"}')"
+    api POST /user/repos "$payload"
+    case "$CODE" in
+        201) created=true ;;
+        401|403) emit_error repo "github refused to create $FULL (HTTP $CODE): the token needs the repo scope" ;;
+        *) emit_error repo "creating $FULL returned HTTP $CODE" ;;
+    esac
+    [[ "$(jq -r '.private' "$BODY" 2>/dev/null)" == "true" ]] || emit_error repo "$FULL was created but is not private"
+fi
+
 op_lc="$(printf '%s' "$OPERATOR" | tr '[:upper:]' '[:lower:]')"
 if [[ "$op_lc" == "$(printf '%s' "$AGENT" | tr '[:upper:]' '[:lower:]')" ]]; then
     collaborator=self
@@ -159,90 +254,9 @@ else
     esac
 fi
 
-# ---- 4. CUSTOMER_HOME as a repo -------------------------------------------------
-cd "$HOME_DIR" || emit_error git "cannot cd to $HOME_DIR"
-export GIT_TERMINAL_PROMPT=0
-git_init=false
-top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-if [[ -z "$top" || "$(cd "$top" && pwd -P)" != "$(pwd -P)" ]]; then
-    git init -q . || emit_error git "git init failed"
-    git symbolic-ref HEAD refs/heads/main
-    git_init=true
-fi
-
-# What never goes in the agent's repo: secrets, vault caches, the operator
-# inbox, logs, runtime state and data dumps. Appended to an existing
-# .gitignore, never replacing it.
-IGNORE_RULES=(
-    '.env' '.env.*' '!.env.example' '.mcp.json' '.mcp.json.*' 'chassis-env.sh'
-    '*.key' '*.pem' 'id_rsa*' 'id_ed25519*' 'secrets/' '.vaultwarden-token' 'vw-items.json'
-    '.config/' '.local/' '.cache/' 'rbw/' '.claude/' '.ssh/' '.gnupg/'
-    'inbox/' 'logs/' 'data/' 'state/' 'temp/' 'tmp/' 'briefings/' 'memory/' 'backups/'
-    '*.db' '*.db-*' '*.sqlite' '*.sqlite3' '*.dump' '*.sql.gz' '*.tar.gz' '*.zip'
-    '/chassis/' 'scheduled-tasks/*.json' '*.state.json' '*.log' '.DS_Store'
-)
-touch .gitignore
-missing=()
-for r in "${IGNORE_RULES[@]}"; do
-    grep -qxF -- "$r" .gitignore || missing+=("$r")
-done
-if [[ ${#missing[@]} -gt 0 ]]; then
-    {
-        [[ -s .gitignore && -n "$(tail -c1 .gitignore)" ]] && printf '\n'
-        printf '# Added by provision-agent-repo.sh: secrets, vault caches, inbox, logs and data stay out.\n'
-        printf '%s\n' "${missing[@]}"
-    } >> .gitignore
-fi
-
-# Paths and contents that must never leave the box, whatever .gitignore says:
-# a file tracked before its rule existed is not covered by the rule.
-DENY_PATHS='(^|/)(\.env(\..*)?|\.mcp\.json.*|chassis-env\.sh|[^/]*\.(pem|key)|id_(rsa|ed25519)[^/]*|\.vaultwarden-token|vw-items\.json)$|(^|/)(secrets|inbox|\.ssh|\.gnupg|\.claude|rbw)/'
-DENY_CONTENT='(^|[^A-Za-z0-9_-])(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-(proj-)?[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----'
-
-# scan --cached | scan <tree-ish>: prints the offending paths and returns 1 if
-# any. The token value reaches git grep through a pattern file, not argv.
-scan() {
-    local names hits pre=() post=()
-    if [[ "$1" == --cached ]]; then
-        names="$(git diff --cached --name-only)"
-        pre=(--cached)
-    else
-        names="$(git ls-tree -r --name-only "$1")"
-        post=("$1")
-    fi
-    hits="$(printf '%s\n' "$names" | grep -E "$DENY_PATHS" | grep -vE '(^|/)\.env\.example$' || true)"
-    hits+=$'\n'"$(git grep ${pre[@]+"${pre[@]}"} -I -l -F -f <(printf '%s\n' "$TOK") ${post[@]+"${post[@]}"} 2>/dev/null || true)"
-    hits+=$'\n'"$(git grep ${pre[@]+"${pre[@]}"} -I -l -E -e "$DENY_CONTENT" ${post[@]+"${post[@]}"} 2>/dev/null || true)"
-    hits="$(printf '%s\n' "$hits" | sed -E 's/^HEAD://; /^$/d' | sort -u | head -20 | paste -sd ',' -)"
-    [[ -z "$hits" ]] && return 0
-    printf '%s' "$hits"
-    return 1
-}
-
-if ! git rev-parse -q --verify HEAD >/dev/null; then
-    [[ -n "$(git config user.email || true)" ]] || git config user.email "${AGENT_ID:+$AGENT_ID+}$AGENT@users.noreply.github.com"
-    [[ -n "$(git config user.name || true)" ]] || git config user.name "$AGENT"
-    git add -A >/dev/null 2>&1 || emit_error git "git add failed"
-    if ! bad="$(scan --cached)"; then
-        git reset -q
-        emit_error secrets "refusing to commit: secret-shaped files or content staged in: $bad. Add them to .gitignore and run this again."
-    fi
-    git commit -q --allow-empty -m "Initial commit: Behalf.bot install workspace" || emit_error git "initial commit failed"
-    commit=created
-else
-    if ! bad="$(scan HEAD)"; then
-        emit_error secrets "refusing to push: the existing history has secret-shaped files or content in: $bad"
-    fi
-    commit=existing
-fi
-
 # ---- 5. remote and push ---------------------------------------------------------
-TARGET="$GIT_BASE/$FULL.git"
-current="$(git remote get-url origin 2>/dev/null || true)"
-if [[ -z "$current" ]]; then
+if [[ -z "$(git remote get-url origin 2>/dev/null || true)" ]]; then
     git remote add origin "$TARGET" || emit_error git "could not add origin"
-elif [[ "${current%.git}" != "${TARGET%.git}" ]]; then
-    emit_error remote "origin already points at another repo; leaving it alone. Push to $TARGET by hand if that is intended."
 fi
 
 branch="$(git symbolic-ref --short HEAD 2>/dev/null || echo main)"
@@ -255,6 +269,7 @@ if ! PROVISION_GH_TOKEN="$TOK" git -c credential.helper= -c "credential.helper=$
     emit_error push "git push to $FULL failed (never forced): $tail_out"
 fi
 unset TOK
+
 
 jq -cn --arg repo "$FULL" --arg url "${GIT_BASE%/}/$FULL" --argjson created "$created" \
     --arg collaborator "$collaborator" --arg operator "$OPERATOR" --argjson git_init "$git_init" \
