@@ -13,7 +13,9 @@ import { RegistryCore } from './registry.ts'
 import { handle, type AutopilotApi, type InstallApi } from './router.ts'
 import { AutopilotCore, type Out, type Session, type WsLike } from './autopilot.ts'
 import type { CreatePayload } from './payload.ts'
-import type { InstallListing } from './schema.ts'
+import type { FollowupRow, FollowupState, InstallListing } from './schema.ts'
+import type { FollowupCreate, FollowupPatch } from './followups.ts'
+import type { FollowupListing } from './registry.ts'
 import type { InstallerSecrets, Reply } from './types.ts'
 
 interface Env extends InstallerSecrets {
@@ -23,6 +25,9 @@ interface Env extends InstallerSecrets {
   AUTOPILOT: DurableObjectNamespace<AutopilotDO>
   // "1" only in local dev: lets the local-test runbook pair.
   AUTOPILOT_DEV_RUNBOOKS?: string
+  // GitHub login invited to each agent's own repo. A plain var, not a
+  // secret; unset means jacketyjax.
+  OPERATOR_GITHUB_LOGIN?: string
 }
 
 // Runs ssh/ssh-keyscan for one install (container/server.mjs). It holds no
@@ -58,6 +63,14 @@ export class InstallRegistry extends DurableObject<Env> {
   list(filter: string): InstallListing[] {
     return this.core.list(filter)
   }
+
+  syncFollowups(installId: string, rows: FollowupRow[]): void {
+    this.core.syncFollowups(installId, rows)
+  }
+
+  listFollowups(state: FollowupState | 'all', dueBefore: number | null): FollowupListing[] {
+    return this.core.listFollowups(state, dueBefore)
+  }
 }
 
 function registry(env: Env) {
@@ -82,6 +95,9 @@ export class InstallDO extends DurableObject<Env> implements InstallApi {
       sendToBox: (installId, req) => getContainer(env.SSH_BOX, installId).fetch(req),
       sync: async (listing) => {
         await registry(env).sync(listing)
+      },
+      syncFollowups: async (installId, rows) => {
+        await registry(env).syncFollowups(installId, rows)
       },
     })
   }
@@ -115,6 +131,18 @@ export class InstallDO extends DurableObject<Env> implements InstallApi {
   }
   journalView(): Reply {
     return this.core.journalView()
+  }
+  listFollowups(): Reply {
+    return this.core.listFollowups()
+  }
+  createFollowup(f: FollowupCreate): Promise<Reply> {
+    return this.core.createFollowup(f)
+  }
+  patchFollowup(id: number, p: FollowupPatch): Promise<Reply> {
+    return this.core.patchFollowup(id, p)
+  }
+  provisionAgentRepo(): Promise<Reply> {
+    return this.core.provisionAgentRepo()
   }
   autopilotNote(line: string): Promise<Reply> {
     return this.core.autopilotNote(line)
@@ -220,6 +248,7 @@ export default {
       reserve: (p) => registry(env).reserve(p),
       exists: (id) => registry(env).exists(id),
       list: (filter) => registry(env).list(filter),
+      followups: (state, dueBefore) => registry(env).listFollowups(state, dueBefore),
       install: (id) => env.INSTALL_DO.get(env.INSTALL_DO.idFromName(id)) as unknown as InstallApi,
       autopilot: () => relay(env) as unknown as AutopilotApi,
       autopilotSocket: (r) => relay(env).fetch(r),

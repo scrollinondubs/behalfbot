@@ -6,7 +6,12 @@ import { newInstallId } from './ids.ts'
 import { REGISTRY_DDL } from './schema.ts'
 import type { SqlLike } from './types.ts'
 import type { CreatePayload } from './payload.ts'
-import type { InstallListing } from './schema.ts'
+import type { FollowupRow, FollowupState, InstallListing } from './schema.ts'
+
+export interface FollowupListing extends FollowupRow {
+  customer_name: string | null
+  install_status: string | null
+}
 
 export class RegistryCore {
   private readonly sql: SqlLike
@@ -78,5 +83,46 @@ export class RegistryCore {
     if (filter === 'all') return this.sql.exec(`SELECT ${cols} FROM install_index ORDER BY created_at`).toArray() as InstallListing[]
     if (filter === 'open') return this.sql.exec(`SELECT ${cols} FROM install_index WHERE open = 1 ORDER BY created_at`).toArray() as InstallListing[]
     return this.sql.exec(`SELECT ${cols} FROM install_index WHERE status = ? ORDER BY created_at`, filter).toArray() as InstallListing[]
+  }
+
+  // Called by an InstallDO after any followup change, with that install's
+  // whole set. Replacing the set (not applying a delta) means a push that
+  // failed is repaired by the next one.
+  syncFollowups(installId: string, rows: FollowupRow[]): void {
+    this.sql.exec('DELETE FROM followup_index WHERE install_id = ?', installId)
+    for (const f of rows) {
+      this.sql.exec(
+        'INSERT INTO followup_index (install_id, id, due_at, kind, note, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        installId,
+        f.id,
+        f.due_at,
+        f.kind,
+        f.note,
+        f.state,
+        f.created_at,
+        f.updated_at,
+      )
+    }
+  }
+
+  // GET /followups. A followup with no due_at counts as due now, so an
+  // undated obligation still shows up in the daily due_before check.
+  listFollowups(state: FollowupState | 'all', dueBefore: number | null): FollowupListing[] {
+    const where: string[] = []
+    const args: unknown[] = []
+    if (state !== 'all') {
+      where.push('f.state = ?')
+      args.push(state)
+    }
+    if (dueBefore !== null) {
+      where.push('(f.due_at IS NULL OR f.due_at < ?)')
+      args.push(dueBefore)
+    }
+    const q = `SELECT f.id, f.install_id, f.due_at, f.kind, f.note, f.state, f.created_at, f.updated_at,
+        i.customer_name AS customer_name, i.status AS install_status
+      FROM followup_index f LEFT JOIN install_index i ON i.install_id = f.install_id
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY COALESCE(f.due_at, 0), f.created_at, f.install_id, f.id`
+    return this.sql.exec(q, ...args).toArray() as FollowupListing[]
   }
 }

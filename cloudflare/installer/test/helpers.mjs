@@ -108,6 +108,7 @@ export function fakeBox({ reportFp } = {}) {
 // index.ts wires the DOs.
 export function makeWorld({ clock = new Clock(), discord = fakeDiscord(), box = fakeBox(), env = ENV } = {}) {
   const alarms = new Map()
+  const failFollowupSync = { on: false }
   const registry = new RegistryCore({ sql: sqlite(), now: clock.now })
   const installs = new Map()
   const stores = new Map()
@@ -126,6 +127,10 @@ export function makeWorld({ clock = new Clock(), discord = fakeDiscord(), box = 
           setAlarm: async (at) => { alarms.set(id, at) },
           sendToBox: box.send,
           sync: async (listing) => registry.sync(listing),
+          syncFollowups: async (installId, rows) => {
+            if (failFollowupSync.on) throw new Error('registry unavailable')
+            registry.syncFollowups(installId, rows)
+          },
         }),
       )
     }
@@ -137,6 +142,7 @@ export function makeWorld({ clock = new Clock(), discord = fakeDiscord(), box = 
     reserve: async (p) => registry.reserve(p),
     exists: async (id) => registry.exists(id),
     list: async (f) => registry.list(f),
+    followups: async (state, dueBefore) => registry.listFollowups(state, dueBefore),
     install,
     autopilot: () => autopilot.api,
     autopilotSocket: async (req) => autopilot.connect(req),
@@ -152,7 +158,7 @@ export function makeWorld({ clock = new Clock(), discord = fakeDiscord(), box = 
     )
   // The Worker's own entry point, for callers that build their own Request.
   const fetch = (req) => handle(req, deps)
-  return { clock, discord, box, registry, install, stores, alarms, request, fetch, autopilot }
+  return { clock, discord, box, registry, install, stores, alarms, request, fetch, autopilot, failFollowupSync }
 }
 
 // A fake extension socket. `answer` turns each RelayCommand into the reply

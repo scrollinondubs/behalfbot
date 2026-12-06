@@ -72,6 +72,11 @@ test('driver bearer: 401 on every route that is not one of its six', async () =>
     ['POST', `/installs/${id}/close`],
     ['POST', `/installs/${id}/autopilot/code`, { runbook: 'fos-setup-tracking' }],
     ['GET', `/installs/${id}/autopilot`],
+    ['POST', `/installs/${id}/agent-repo`],
+    ['GET', `/installs/${id}/followups`],
+    ['POST', `/installs/${id}/followups`, { kind: 'review', note: 'x' }],
+    ['PATCH', `/installs/${id}/followups/1`, { state: 'done' }],
+    ['GET', '/followups?state=open'],
     // Routes that do not exist answer the same way.
     ['PUT', '/autopilot/sessions', {}],
     ['DELETE', '/autopilot/sessions'],

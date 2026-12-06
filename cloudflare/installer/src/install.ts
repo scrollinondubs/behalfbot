@@ -19,6 +19,7 @@ import {
   HOMEWORK_ITEMS,
   HOMEWORK_LABELS,
   INSTALL_DDL,
+  type FollowupRow,
   type InstallListing,
   type InstallRow,
   type InstallStatus,
@@ -28,6 +29,7 @@ import { cloudInitWithHostKey, HetznerClient, IMAGE, LOCATION, SERVER_TYPE, serv
 import { fingerprintOf, generateEd25519, generateInstallKey, keyComment } from './sshkey.ts'
 import { assertPinned, SshTransport, type RunOpts, type RunResult } from './transport.ts'
 import type { CreatePayload } from './payload.ts'
+import type { FollowupCreate, FollowupPatch } from './followups.ts'
 import type { FetchLike, InstallerSecrets, KvLike, Reply, SqlLike } from './types.ts'
 
 // Hetzner images log in as root. TODO(runbook): switch to a sudo user once
@@ -62,10 +64,37 @@ const HETZNER_TOKEN_RE = /^[A-Za-z0-9]{64}$/
 
 const ITEM_RE = /^[a-z][a-z0-9_]{1,39}$/
 
+// The chassis container on a managed install (docker-compose.yml
+// container_name). The agent repo step runs inside it, as the install user.
+export const CHASSIS_CONTAINER = 'behalfbot'
+export const DEFAULT_OPERATOR_GITHUB_LOGIN = 'jacketyjax'
+const GH_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/
+const REPO_NAME_RE = /^behalfbot-[a-z0-9][a-z0-9-]{0,48}$/
+
+// behalfbot-<first name> when the customer has one, else the install id.
+export function agentRepoName(r: Pick<InstallRow, 'install_id' | 'customer_name'>): string {
+  const first = (r.customer_name ?? '').trim().split(/\s+/)[0] ?? ''
+  const slug = first.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30)
+  const name = `behalfbot-${slug || r.install_id.replace(/^inst_/, '').toLowerCase()}`
+  return name.slice(0, 59).replace(/-+$/, '')
+}
+
+// A fixed command: both values are checked against strict patterns before
+// they reach it, and the token never does. The script finds GITHUB_PAT in the
+// container's own env or the install's .env files.
+export function agentRepoCommand(operatorLogin: string, repoName: string): string {
+  if (!GH_LOGIN_RE.test(operatorLogin)) throw new Error('refusing: OPERATOR_GITHUB_LOGIN is not a GitHub login')
+  if (!REPO_NAME_RE.test(repoName)) throw new Error('refusing: bad agent repo name')
+  const find =
+    'for d in /app/customer/state/chassis-root /app/chassis; do if [ -x "$d/scripts/provision-agent-repo.sh" ]; then exec "$d/scripts/provision-agent-repo.sh"; fi; done; ' +
+    'echo "{\\"status\\":\\"error\\",\\"stage\\":\\"script\\",\\"error\\":\\"provision-agent-repo.sh is not in the chassis container: update the chassis first\\"}"'
+  return `docker exec -e OPERATOR_GITHUB_LOGIN=${operatorLogin} -e AGENT_REPO_NAME=${repoName} ${CHASSIS_CONTAINER} sh -c '${find}'`
+}
+
 export interface InstallDeps {
   sql: SqlLike
   kv: KvLike
-  env: InstallerSecrets
+  env: InstallerSecrets & { OPERATOR_GITHUB_LOGIN?: string }
   fetch: FetchLike
   now: () => number
   setAlarm: (atMs: number | null) => Promise<void>
@@ -73,6 +102,8 @@ export interface InstallDeps {
   sendToBox: (installId: string, req: Request) => Promise<Response>
   // Pushes this install's listing row to the registry (GET /installs).
   sync: (listing: InstallListing) => Promise<void>
+  // Pushes this install's whole followup set to the registry (GET /followups).
+  syncFollowups: (installId: string, rows: FollowupRow[]) => Promise<void>
 }
 
 interface JournalOpts {
@@ -476,6 +507,117 @@ export class InstallCore {
     return { status: 200, body: { install: r, homework: this.homework(), journal } }
   }
 
+  // ---- operator follow-ups ----------------------------------------------
+  // Operator-only. Nothing below calls say(): a followup never reaches the
+  // customer's channel. Closing an install leaves its followups in place.
+
+  private followups(): FollowupRow[] {
+    return this.d.sql.exec('SELECT * FROM install_followup ORDER BY id').toArray() as FollowupRow[]
+  }
+
+  private followup(id: number): FollowupRow | null {
+    return (this.d.sql.exec('SELECT * FROM install_followup WHERE id = ?', id).toArray()[0] as FollowupRow | undefined) ?? null
+  }
+
+  private async pushFollowups(installId: string): Promise<boolean> {
+    try {
+      await this.d.syncFollowups(installId, this.followups())
+      return true
+    } catch (e) {
+      await this.appendJournal('note', `followup index push failed; GET /followups is stale for this install until its next followup change: ${errText(e)}`, {
+        stepName: 'followups',
+      })
+      return false
+    }
+  }
+
+  listFollowups(): Reply {
+    const r = this.row()
+    if (!r) return { status: 404, body: { error: 'not_found' } }
+    return { status: 200, body: { install_id: r.install_id, followups: this.followups() } }
+  }
+
+  async createFollowup(f: FollowupCreate): Promise<Reply> {
+    const r = this.row()
+    if (!r) return { status: 404, body: { error: 'not_found' } }
+    const now = this.nowS()
+    this.d.sql.exec(
+      "INSERT INTO install_followup (install_id, due_at, kind, note, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'open', ?, ?)",
+      r.install_id,
+      f.due_at,
+      f.kind,
+      f.note,
+      now,
+      now,
+    )
+    const id = (this.d.sql.exec('SELECT last_insert_rowid() AS id').toArray()[0] as { id: number }).id
+    const indexed = await this.pushFollowups(r.install_id)
+    return { status: 201, body: { followup: this.followup(id), indexed } }
+  }
+
+  async patchFollowup(id: number, p: FollowupPatch): Promise<Reply> {
+    const r = this.row()
+    if (!r) return { status: 404, body: { error: 'not_found' } }
+    if (!this.followup(id)) return { status: 404, body: { error: 'no such followup' } }
+    const keys = Object.keys(p) as (keyof FollowupPatch)[]
+    const sets = [...keys.map((k) => `${k} = ?`), 'updated_at = ?'].join(', ')
+    this.d.sql.exec(`UPDATE install_followup SET ${sets} WHERE id = ?`, ...keys.map((k) => p[k] ?? null), this.nowS(), id)
+    const indexed = await this.pushFollowups(r.install_id)
+    return { status: 200, body: { followup: this.followup(id), indexed } }
+  }
+
+  // ---- the agent's own repo ----------------------------------------------
+
+  // Creates <agent>/behalfbot-<name> (private) with the agent's own token,
+  // invites the operator, and pushes CUSTOMER_HOME as its first commit
+  // (chassis/scripts/provision-agent-repo.sh). The token is already on the
+  // box; this side never holds it. No token there yet: skipped and journaled,
+  // not failed. TODO(runbook): the runbook agent calls this once hydration
+  // has put GITHUB_PAT on the box; until then POST /installs/:id/agent-repo.
+  async provisionAgentRepo(): Promise<Reply> {
+    const r = this.row()
+    if (!r) return { status: 404, body: { error: 'not_found' } }
+    if (r.status === 'closed') return { status: 409, body: { error: 'install is closed' } }
+    if (!r.server_ip) return { status: 409, body: { error: 'no server pinned for this install' } }
+    const jo = { stepName: 'agent_repo' }
+    const operator = this.d.env.OPERATOR_GITHUB_LOGIN?.trim() || DEFAULT_OPERATOR_GITHUB_LOGIN
+    let cmd: string
+    try {
+      cmd = agentRepoCommand(operator, agentRepoName(r))
+    } catch (e) {
+      await this.appendJournal('note', `agent repo not attempted: ${errText(e)}`, jo)
+      return { status: 500, body: { error: errText(e) } }
+    }
+    let res: RunResult
+    try {
+      res = await this.exec(0, 'agent_repo', 1, cmd)
+    } catch (e) {
+      return { status: 502, body: { install_id: r.install_id, status: 'error', stage: 'transport', error: errText(e) } }
+    }
+    const out = lastJsonLine(res.stdout)
+    if (!out || typeof out.status !== 'string') {
+      await this.appendJournal('note', `agent repo: no result from the box (exit ${res.code})`, jo)
+      return { status: 502, body: { install_id: r.install_id, status: 'error', stage: 'output', error: `no JSON result (exit ${res.code})` } }
+    }
+    if (out.status === 'skipped') {
+      await this.appendJournal('note', `agent repo skipped: ${String(out.reason ?? 'no reason given')}`, jo)
+      return { status: 200, body: { install_id: r.install_id, ...out } }
+    }
+    if (out.status !== 'ok') {
+      await this.appendJournal('note', `agent repo failed at ${String(out.stage ?? '?')}: ${String(out.error ?? 'unknown error')}`, jo)
+      return { status: 502, body: { install_id: r.install_id, ...out } }
+    }
+    await this.appendJournal(
+      'note',
+      `agent repo ${String(out.repo)} ready (private${out.created ? ', created now' : ', already existed'}); operator ${String(out.operator)}: ${String(out.collaborator)}; ` +
+        `commit ${String(out.commit)}${out.git_init ? ' after git init' : ''}, pushed ${String(out.branch)}`,
+      jo,
+    )
+    // The token worked, so that homework is done whatever its row says.
+    if (this.homework().find((h) => h.item === 'agent_github')?.state !== 'green') await this.setHomework('agent_github', 'green')
+    return { status: 200, body: { install_id: r.install_id, ...out } }
+  }
+
   // ---- the box seam ------------------------------------------------------
 
   // Every command on the box goes through here: the command is refused if it
@@ -753,6 +895,19 @@ export function removeKeyCommand(publicKey: string): string {
   if (!/^AAAAC3NzaC1lZDI1NTE5[A-Za-z0-9+/]+=*$/.test(blob)) throw new Error('no installer public key on record')
   const f = '"$HOME/.ssh/authorized_keys"'
   return `test -f ${f} || exit 0; grep -vF '${blob}' ${f} > ${f}.tmp; cat ${f}.tmp > ${f} && rm -f ${f}.tmp && ! grep -qF '${blob}' ${f}`
+}
+
+function lastJsonLine(stdout: string): Record<string, unknown> | null {
+  const lines = stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{'))
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const v = JSON.parse(lines[i])
+      if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>
+    } catch {
+      // not the result line
+    }
+  }
+  return null
 }
 
 function errText(e: unknown): string {

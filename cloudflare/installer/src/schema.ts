@@ -1,7 +1,11 @@
 // Interface 2 (CONTRACT.md), verbatim. Timestamps are unix seconds.
 // Per-install state that has no column here (the install's SSH private key,
 // the Hetzner token, run clock, GC anchor, request origin) lives in the DO's
-// key-value storage instead, so these three tables stay exactly as agreed.
+// key-value storage instead, so these tables stay exactly as agreed.
+//
+// install_followup is operator-only: the operator's own obligations for this
+// install. Nothing in it is ever shown to the customer or posted to their
+// channel.
 
 export const INSTALL_DDL = [
   `CREATE TABLE IF NOT EXISTS install (
@@ -36,6 +40,16 @@ export const INSTALL_DDL = [
     cost_usd_cents INTEGER,
     at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS install_followup (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    install_id TEXT NOT NULL,
+    due_at INTEGER,
+    kind TEXT NOT NULL,
+    note TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
 ]
 
 // Lives in the singleton InstallRegistry DO, not in any InstallDO. It exists
@@ -57,6 +71,21 @@ export const REGISTRY_DDL = [
   )`,
   `CREATE INDEX IF NOT EXISTS install_index_purchase ON install_index (purchase_id)`,
   `CREATE INDEX IF NOT EXISTS install_index_admin_user ON install_index (discord_user_id, source, open)`,
+  // Copy of every install's followups for GET /followups, pushed by the
+  // InstallDO as a whole set after each change, like install_index. The id is
+  // only unique inside one InstallDO, hence the pair key.
+  `CREATE TABLE IF NOT EXISTS followup_index (
+    install_id TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    due_at INTEGER,
+    kind TEXT NOT NULL,
+    note TEXT NOT NULL,
+    state TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (install_id, id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS followup_index_due ON followup_index (state, due_at)`,
 ]
 
 export type InstallStatus = 'homework' | 'scheduled' | 'running' | 'needs_human' | 'done' | 'failed' | 'closed'
@@ -90,7 +119,7 @@ export const INSTALL_STATUSES: InstallStatus[] = ['homework', 'scheduled', 'runn
 
 export type JournalKind = 'cmd' | 'result' | 'note' | 'escalation' | 'customer_wait'
 
-export const HOMEWORK_ITEMS = ['discord_bot', 'claude_plan', 'hetzner_token', 'openai_key', 'agent_gmail'] as const
+export const HOMEWORK_ITEMS = ['discord_bot', 'claude_plan', 'hetzner_token', 'openai_key', 'agent_gmail', 'agent_github'] as const
 
 export const HOMEWORK_LABELS: Record<string, string> = {
   discord_bot: 'Discord bot created',
@@ -98,4 +127,21 @@ export const HOMEWORK_LABELS: Record<string, string> = {
   hetzner_token: 'Hetzner project token',
   openai_key: 'OpenAI API key',
   agent_gmail: 'Agent Gmail account',
+  agent_github: 'Create a GitHub account for your agent and add its token',
+}
+
+export const FOLLOWUP_KINDS = ['review', 'followup', 'ask', 'reminder'] as const
+export type FollowupKind = (typeof FOLLOWUP_KINDS)[number]
+export const FOLLOWUP_STATES = ['open', 'done', 'dropped'] as const
+export type FollowupState = (typeof FOLLOWUP_STATES)[number]
+
+export interface FollowupRow {
+  id: number
+  install_id: string
+  due_at: number | null
+  kind: FollowupKind
+  note: string
+  state: FollowupState
+  created_at: number
+  updated_at: number
 }

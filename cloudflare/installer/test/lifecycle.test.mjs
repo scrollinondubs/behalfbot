@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ENV, CUSTOMER_ID, PIN, DAY_MS, makeWorld, createInstall } from './helpers.mjs'
 import { removeKeyCommand } from '../src/install.ts'
+import { HOMEWORK_ITEMS } from '../src/schema.ts'
 
 const esc = ENV.DISCORD_ESCALATION_CHANNEL_ID
 const MIN_MS = 60_000
@@ -14,7 +15,7 @@ async function scheduled(w, inMs = DAY_MS) {
 }
 
 async function greenAll(core) {
-  for (const h of ['discord_bot', 'claude_plan', 'hetzner_token', 'openai_key', 'agent_gmail']) await core.setHomework(h, 'green')
+  for (const h of HOMEWORK_ITEMS) await core.setHomework(h, 'green')
 }
 
 test('start rule: at the slot with homework green, the run starts', async () => {
