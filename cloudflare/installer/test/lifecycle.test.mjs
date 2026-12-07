@@ -2,7 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ENV, CUSTOMER_ID, PIN, DAY_MS, makeWorld, createInstall } from './helpers.mjs'
 import { removeKeyCommand } from '../src/install.ts'
-import { HOMEWORK_ITEMS } from '../src/schema.ts'
+import { homeworkFor } from '../src/schema.ts'
+
+const HOMEWORK_ITEMS = homeworkFor('hetzner')
 
 const esc = ENV.DISCORD_ESCALATION_CHANNEL_ID
 const MIN_MS = 60_000
@@ -47,7 +49,7 @@ test('start rule: agent_github is advisory; every other item green starts the ru
 test('start rule: homework not green posts once, rechecks every 15 min, escalates after 2h', async () => {
   const w = makeWorld()
   const { core, id, channel, slot } = await scheduled(w)
-  await core.setHomework('discord_bot', 'green')
+  await core.setHomework('claude_plan', 'green')
   w.clock.ms = slot * 1000
   await core.onAlarm()
   assert.equal(core.row().status, 'scheduled')

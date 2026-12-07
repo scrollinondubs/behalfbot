@@ -53,9 +53,9 @@ Behalfbot-site (Vercel)
 | Route | Auth | What |
 |---|---|---|
 | `GET /healthz` | none | `{"ok":true}` |
-| `POST /installs` | site | Create an install (Interface 1). `201` new, `200` repeat. |
-| `GET /installs?status=open` | site | List installs. `status` is `open` (default), `all`, or one status. |
-| `PATCH /installs/:id` | site | `{"scheduled_at": <unix>}` sets the slot. |
+| `POST /installs` | site | Create an install (Interface 1), plus optional `host`: `hetzner` or `mac` (`hosted` or missing means `hetzner`). `201` new, `200` repeat. Answers `{install_id, channel_id, invite_url}`; `invite_url` is null until the invite exists. |
+| `GET /installs?status=open` | site | List installs. `status` is `open` (default), `all`, or one status. Each entry carries `host`, `invite_url` and `scheduled_at` with the rest (`host` is null on installs created before it existed). |
+| `PATCH /installs/:id` | site | `{"scheduled_at": <unix>}` sets the slot. `409 {"error":"slot_taken"}` if another install that is not closed, done or failed already holds that exact slot. |
 | `GET /installs/:id/journal` | admin | Install row, homework and the full journal. Linked from escalations. |
 | `POST /installs/:id/homework` | admin | `{"item", "state": "pending" or "green"}`. Stand-in until the key form exists. |
 | `PUT /installs/:id/hetzner-token` | admin | `{"token"}` saves the customer's Hetzner project token in this install's DO storage and turns that homework item green. Stand-in until the key form exists. |
@@ -76,13 +76,18 @@ constant-time compare, and an unset secret matches nothing.
 ## Behaviour
 
 - **Idempotency.** On `purchase_id`, and on `discord_user_id` for `source=admin` while that install is not closed. If Discord fails during create, the reply is `502` and the next POST for the same purchase retries on the same install.
-- **Start rule.** The alarm fires at `scheduled_at`. If every homework item is green, the run starts. `agent_github` is advisory (`ADVISORY_HOMEWORK` in `src/schema.ts`): it is listed like the rest but never gates the start. If not, the bot posts once in the channel, rechecks every 15 minutes, and escalates 2h after the slot. A `needs_human` install whose run never started can be rebooked with PATCH.
+- **Homework.** A new install gets `HOMEWORK_BASE` plus `HOMEWORK_BY_HOST[host]` (`src/schema.ts`). Base: `claude_plan`, `chrome_autopilot`, `agent_github`. `hetzner` adds `hetzner_account`; `mac` adds `mac_online` and `mac_tailscale`. Installs created before this keep the rows they were given (`discord_bot`, `hetzner_token`, `openai_key`, `agent_gmail`), and their labels still render. Saving a Hetzner token ticks `hetzner_token` only where that row exists.
+- **Start rule, Stripe installs.** The alarm fires at `scheduled_at`. If every homework item is green, the run starts. `agent_github` is advisory (`ADVISORY_HOMEWORK` in `src/schema.ts`): it is listed like the rest but never gates the start. If not, the bot posts once in the channel, rechecks every 15 minutes, and escalates 2h after the slot. A `needs_human` install whose run never started can be rebooked with PATCH.
+- **Start rule, admin installs.** A person runs these live in the channel, so homework never gates them. At `scheduled_at` the bot posts "It's install time. Jax will be with you here in a moment." once and sets the install `running`, with no homework wait and no 2h homework escalation. The 4h wall-clock cap below applies from that moment.
+- **Operators.** `OPERATOR_DISCORD_IDS` (a plain var, comma-separated Discord user ids) get the same member overwrite as the customer on every new channel. Entries that are not snowflakes are dropped. Changing the var does not touch channels that already exist.
+- **Invite.** Right after the channel is created the bot makes a single-use invite to it (`max_uses` 1, 7 days, `unique`), stores it as `invite_url` and returns it. If that fails it is journaled once, the install still answers `201`, and each alarm tick (every 15 minutes while anything is pending) retries it. The invite is not refreshed when it expires or is used.
+- **Customer access.** If the channel was created bot-only (no Discord id yet) or Discord refused the customer's overwrite, each alarm tick looks the customer up by `discord_username` if needed and retries the overwrite until it succeeds; failure and success are each journaled once. If Discord refuses the member overwrites in the channel create itself (a 4xx other than 401, 403 or 429), the channel is created bot-only and the operators and customer are added one by one.
 - **Caps.** Spend is $40 per install (`spend_usd_cents`) and the wall clock is 4h from run start. Hitting either sets `needs_human` and escalates.
 - **Escalation.** Posts to `DISCORD_ESCALATION_CHANNEL_ID` with the install, step, attempts and journal link. The customer is told there is nothing for them to do, unless they are the blocker.
 - **GC.** This only applies once an install is `done` or `failed`. The bot warns at day 11 and closes at day 14 after the later of the finish time and the customer's last message. Any message from the customer resets the clock. If the channel cannot be read, nothing closes and it retries in an hour.
 - **Close.** Removes every `authorized_keys` line carrying our key blob over the transport, and fails if the blob is still there afterwards. Deletes the private key and any Hetzner token from DO storage, even if the removal failed, and in that case tells ops. Then deletes the channel. There is no Hetzner API call anywhere in this Worker, so a close can never touch the customer's server.
 - **Secrets.** A secret only goes to the box as `run(cmd, { stdin })`. A command whose text contains a known secret is refused. Output is redacted before it is journaled or returned. All journal rows and Discord posts pass through the same redactor: exact stdin values in raw, base64 and URL-encoded form, plus common token shapes.
-- **Server create.** Uses the customer's own token, in their own project: `cx23`, `nbg1`, `ubuntu-24.04`, IPv4 and IPv6. Our per-install public key goes in through a project SSH key object, which also stops Hetzner emailing a root password, and that object is deleted right after create. The host key is an ed25519 pair generated in the Worker and installed by cloud-init (`ssh_keys`), so `host_key_fp` is pinned before the box first answers: verified by construction, not trust on first use. The host private key goes only to Hetzner's user_data; it is not stored or journaled. The token stays in DO storage until close (TODO: move it to the box vault once that exists).
+- **Server create.** Uses the customer's own token, in their own project: `cx33`, `nbg1`, `ubuntu-24.04`, IPv4 and IPv6. Our per-install public key goes in through a project SSH key object, which also stops Hetzner emailing a root password, and that object is deleted right after create. The host key is an ed25519 pair generated in the Worker and installed by cloud-init (`ssh_keys`), so `host_key_fp` is pinned before the box first answers: verified by construction, not trust on first use. The host private key goes only to Hetzner's user_data; it is not stored or journaled. The token stays in DO storage until close (TODO: move it to the box vault once that exists).
 - **Host pinning.** `server_ip` must be a literal IP and `host_key_fp` a `SHA256:` fingerprint. The container keyscans the host and refuses unless its ed25519 key matches the pin. It then connects with that key as the only known host and `StrictHostKeyChecking=yes`. The Worker also refuses any answer that does not confirm the pinned fingerprint.
 
 ## Operator followups (`src/followups.ts`)
@@ -234,7 +239,6 @@ change).
 - **Runbook agent** (build step 5): per-step `claude -p` runs with `exec` as the only tool. `startRun` currently escalates to a human, and `chargeSpend` / `finish` are ready for it.
 - **Key form** (build step 4): the per-install page that writes secrets through to the box vault and turns homework green. Until then, use `POST /installs/:id/homework`.
 - **Agent repo trigger**: nothing calls `provisionAgentRepo` on its own yet. The runbook agent should call it after vault hydration puts `GITHUB_PAT` on the box; until then an admin calls `POST /installs/:id/agent-repo`.
-- **Stripe installs with no Discord id**: the channel is created bot-only if `discord_username` does not resolve. Adding the customer later is not wired yet.
 
 ## Secrets
 
@@ -242,7 +246,7 @@ The secret set is closed. Customer secrets live in per-install DO storage, never
 
 | Name | Use |
 |---|---|
-| `DISCORD_INSTALLER_BOT_TOKEN` | Installer bot. Needs Manage Channels and Manage Roles in the guild (writing permission overwrites needs Manage Roles), plus View Channel, Send Messages and Read Message History. |
+| `DISCORD_INSTALLER_BOT_TOKEN` | Installer bot. Needs Manage Channels and Manage Roles in the guild (writing permission overwrites needs Manage Roles), plus View Channel, Send Messages, Read Message History and Create Invite (for the per-install invite). |
 | `DISCORD_GUILD_ID` | Guild the install channels live in. |
 | `DISCORD_ESCALATION_CHANNEL_ID` | `#installer-escalations`. |
 | `ANTHROPIC_API_KEY` | Installer-only key so spend is visible. Unused until the runbook agent lands. |
@@ -253,6 +257,10 @@ The secret set is closed. Customer secrets live in per-install DO storage, never
 
 `OPERATOR_GITHUB_LOGIN` is a plain var in `wrangler.jsonc`, not a secret: the
 GitHub login invited to each agent's repo. Unset means `jacketyjax`.
+
+`OPERATOR_DISCORD_IDS` is a plain var in `wrangler.jsonc`, not a secret:
+comma-separated Discord user ids added to every new install channel. Empty
+means no operators beyond the bot. Set it in `wrangler.jsonc` before a deploy.
 
 Mint the bearers fresh (32+ random bytes each, never one value for two of
 them) and store them in Vaultwarden. The driver bearer goes in as
@@ -297,6 +305,11 @@ Check after that deploy, with the driver bearer: `GET /installs?status=all`
 answers 401, `POST /autopilot/sessions {"customer":"Chelsea","runbook":"google-places"}`
 answers 403, and `POST /autopilot/sessions {"customer":"fos-deploy-check","runbook":"fos-read-substack-stats"}`
 answers 201 (the unused code lapses in 10 minutes).
+
+Columns added since the first deploy (`host` and `invite_url` on `install` and
+`install_index`) are added with `ALTER TABLE` the first time each Durable
+Object starts on the new code; existing rows keep their values and read
+`host` as null.
 
 End-to-end check after a deploy: create an admin install, `PUT` a test
 project's Hetzner token, `POST /installs/:id/hetzner-server`, then

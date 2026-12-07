@@ -106,7 +106,7 @@ test('the channel is private: @everyone denied, customer and bot allowed; reques
   }
   const welcome = w.discord.posts(body.channel_id)
   assert.equal(welcome.length, 1)
-  assert.match(welcome[0], /Hetzner project token/)
+  assert.match(welcome[0], /Hetzner Cloud account created and identity verified/)
 })
 
 test('PATCH sets the slot, moves the install to scheduled and arms the alarm at the slot', async () => {
@@ -130,7 +130,11 @@ test('GET /installs lists open installs with the contract fields, and drops clos
   let list = (await (await w.request('GET', '/installs?status=open', site)).json()).installs
   assert.equal(list.length, 2)
   const row = list.find((r) => r.install_id === a.body.install_id)
-  assert.deepEqual(Object.keys(row).sort(), ['channel_id', 'customer_name', 'discord_user_id', 'install_id', 'purchase_id', 'scheduled_at', 'source', 'status'])
+  assert.deepEqual(Object.keys(row).sort(), [
+    'channel_id', 'customer_name', 'discord_user_id', 'host', 'install_id', 'invite_url', 'purchase_id', 'scheduled_at', 'source', 'status',
+  ])
+  assert.equal(row.host, 'hetzner')
+  assert.equal(row.invite_url, 'https://discord.gg/inv1')
   assert.equal(row.status, 'scheduled')
   assert.equal(row.scheduled_at, slot)
   assert.equal(row.channel_id, a.body.channel_id)

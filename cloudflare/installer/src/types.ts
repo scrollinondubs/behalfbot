@@ -28,6 +28,14 @@ export interface InstallerSecrets {
   AUTOPILOT_DRIVER_SECRET?: string
 }
 
+// Plain Worker vars (wrangler.jsonc "vars"), not secrets.
+export interface InstallerVars {
+  // GitHub login invited to each agent's own repo; unset means jacketyjax.
+  OPERATOR_GITHUB_LOGIN?: string
+  // Comma-separated Discord user ids added to every install channel.
+  OPERATOR_DISCORD_IDS?: string
+}
+
 // Handlers return this instead of throwing so results cross the DO RPC
 // boundary as plain data.
 export interface Reply {

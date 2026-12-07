@@ -52,10 +52,15 @@
   "observability": {
     "enabled": true
   },
-  // Not a secret: the GitHub login invited to each agent's own repo
-  // (POST /installs/:id/agent-repo).
+  // Not secrets.
+  //   OPERATOR_GITHUB_LOGIN - GitHub login invited to each agent's own repo
+  //                           (POST /installs/:id/agent-repo)
+  //   OPERATOR_DISCORD_IDS  - comma-separated Discord user ids added to every
+  //                           new install channel; empty means none. Fill in
+  //                           before deploying.
   "vars": {
-    "OPERATOR_GITHUB_LOGIN": "jacketyjax"
+    "OPERATOR_GITHUB_LOGIN": "jacketyjax",
+    "OPERATOR_DISCORD_IDS": "1487066153309311036,925210608310312991"
   }
   // Secrets (set via `wrangler secret put <NAME>`, never in this file). The
   // set is closed; customer secrets are per-install DO storage, never here.

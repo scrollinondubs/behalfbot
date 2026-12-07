@@ -16,18 +16,15 @@ import type { CreatePayload } from './payload.ts'
 import type { FollowupRow, FollowupState, InstallListing } from './schema.ts'
 import type { FollowupCreate, FollowupPatch } from './followups.ts'
 import type { FollowupListing } from './registry.ts'
-import type { InstallerSecrets, Reply } from './types.ts'
+import type { InstallerSecrets, InstallerVars, Reply } from './types.ts'
 
-interface Env extends InstallerSecrets {
+interface Env extends InstallerSecrets, InstallerVars {
   INSTALL_DO: DurableObjectNamespace<InstallDO>
   INSTALL_REGISTRY: DurableObjectNamespace<InstallRegistry>
   SSH_BOX: DurableObjectNamespace<SshBox>
   AUTOPILOT: DurableObjectNamespace<AutopilotDO>
   // "1" only in local dev: lets the local-test runbook pair.
   AUTOPILOT_DEV_RUNBOOKS?: string
-  // GitHub login invited to each agent's own repo. A plain var, not a
-  // secret; unset means jacketyjax.
-  OPERATOR_GITHUB_LOGIN?: string
 }
 
 // Runs ssh/ssh-keyscan for one install (container/server.mjs). It holds no
@@ -62,6 +59,14 @@ export class InstallRegistry extends DurableObject<Env> {
 
   list(filter: string): InstallListing[] {
     return this.core.list(filter)
+  }
+
+  claimSlot(installId: string, scheduledAt: number): { ok: true; previous: number | null } | { ok: false } {
+    return this.core.claimSlot(installId, scheduledAt)
+  }
+
+  releaseSlot(installId: string, scheduledAt: number, previous: number | null): void {
+    this.core.releaseSlot(installId, scheduledAt, previous)
   }
 
   syncFollowups(installId: string, rows: FollowupRow[]): void {
@@ -248,6 +253,8 @@ export default {
       reserve: (p) => registry(env).reserve(p),
       exists: (id) => registry(env).exists(id),
       list: (filter) => registry(env).list(filter),
+      claimSlot: (id, at) => registry(env).claimSlot(id, at),
+      releaseSlot: (id, at, previous) => registry(env).releaseSlot(id, at, previous),
       followups: (state, dueBefore) => registry(env).listFollowups(state, dueBefore),
       install: (id) => env.INSTALL_DO.get(env.INSTALL_DO.idFromName(id)) as unknown as InstallApi,
       autopilot: () => relay(env) as unknown as AutopilotApi,

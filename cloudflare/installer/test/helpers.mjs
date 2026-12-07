@@ -53,7 +53,19 @@ export class Clock {
 // Fake Discord. Records every request; customerMessages drives the GC poll.
 export function fakeDiscord() {
   const calls = []
-  const state = { channelSeq: 0, customerMessages: [], failCreate: 0, failRead: false, hetzner: null }
+  const state = {
+    channelSeq: 0,
+    customerMessages: [],
+    failCreate: 0,
+    failRead: false,
+    hetzner: null,
+    // Invites and member overwrites: failures to inject.
+    failInvite: 0,
+    failPermission: 0,
+    // Channel creates with any member overwrite besides the bot answer 400.
+    refuseMemberOverwrites: false,
+    inviteSeq: 0,
+  }
   const fetch = async (req) => {
     const url = new URL(req.url)
     const body = req.method === 'GET' || req.method === 'DELETE' ? null : await req.text()
@@ -67,6 +79,9 @@ export function fakeDiscord() {
         state.failCreate--
         return new Response('upstream sad', { status: 502 })
       }
+      if (state.refuseMemberOverwrites && JSON.parse(body).permission_overwrites.some((o) => o.type === 1 && o.id !== BOT_ID)) {
+        return Response.json({ code: 50035, message: 'Invalid Form Body' }, { status: 400 })
+      }
       state.channelSeq++
       return Response.json({ id: `40000000000000000${state.channelSeq}` })
     }
@@ -77,13 +92,29 @@ export function fakeDiscord() {
     }
     if (req.method === 'GET' && /^\/guilds\/\d+\/members\/search$/.test(p)) return Response.json([])
     if (req.method === 'DELETE' && /^\/channels\/\d+$/.test(p)) return new Response(null, { status: 204 })
-    if (req.method === 'PUT' && /^\/channels\/\d+\/permissions\/\d+$/.test(p)) return new Response(null, { status: 204 })
+    if (req.method === 'PUT' && /^\/channels\/\d+\/permissions\/\d+$/.test(p)) {
+      if (state.failPermission > 0) {
+        state.failPermission--
+        return Response.json({ code: 10007, message: 'Unknown Member' }, { status: 404 })
+      }
+      return new Response(null, { status: 204 })
+    }
+    if (req.method === 'POST' && /^\/channels\/\d+\/invites$/.test(p)) {
+      if (state.failInvite > 0) {
+        state.failInvite--
+        return Response.json({ code: 50013, message: 'Missing Permissions' }, { status: 403 })
+      }
+      state.inviteSeq++
+      return Response.json({ code: `inv${state.inviteSeq}` })
+    }
     return new Response('unhandled', { status: 404 })
   }
   const posts = (channelId) =>
     calls.filter((c) => c.host === 'discord.com' && c.method === 'POST' && c.path.endsWith(`/channels/${channelId}/messages`)).map((c) => JSON.parse(c.body).content)
+  const invites = () => calls.filter((c) => c.host === 'discord.com' && c.method === 'POST' && /\/channels\/\d+\/invites$/.test(c.path))
+  const permissionPuts = () => calls.filter((c) => c.host === 'discord.com' && c.method === 'PUT' && /\/permissions\/\d+$/.test(c.path))
   const channelCreates = () => calls.filter((c) => c.host === 'discord.com' && c.method === 'POST' && /\/guilds\/\d+\/channels$/.test(c.path))
-  return { fetch, calls, state, posts, channelCreates }
+  return { fetch, calls, state, posts, channelCreates, invites, permissionPuts }
 }
 
 // Fake SSH container: echoes stdin back on stdout and stderr, the worst case
@@ -142,6 +173,8 @@ export function makeWorld({ clock = new Clock(), discord = fakeDiscord(), box = 
     reserve: async (p) => registry.reserve(p),
     exists: async (id) => registry.exists(id),
     list: async (f) => registry.list(f),
+    claimSlot: async (id, at) => registry.claimSlot(id, at),
+    releaseSlot: async (id, at, previous) => registry.releaseSlot(id, at, previous),
     followups: async (state, dueBefore) => registry.listFollowups(state, dueBefore),
     install,
     autopilot: () => autopilot.api,

@@ -24,6 +24,15 @@ const BOT_ALLOW = MEMBER_ALLOW | PERM.MANAGE_CHANNELS
 const OVERWRITE_ROLE = 0
 const OVERWRITE_MEMBER = 1
 const GUILD_TEXT = 0
+const INVITE_MAX_AGE = 7 * 24 * 3600
+
+const SNOWFLAKE = /^\d{17,20}$/
+
+// OPERATOR_DISCORD_IDS: comma-separated user ids. Anything that is not a
+// snowflake is dropped rather than sent to Discord.
+export function parseOperatorIds(raw: string | undefined): string[] {
+  return [...new Set((raw ?? '').split(',').map((s) => s.trim()).filter((s) => SNOWFLAKE.test(s)))]
+}
 
 export class DiscordError extends Error {
   readonly status: number
@@ -89,22 +98,35 @@ export class DiscordClient {
     return this.botId
   }
 
-  // Private text channel: @everyone (role id = guild id) denied, the bot and
-  // the customer allowed. customerUserId may be null for a Stripe purchase
-  // whose Discord id is not known yet; allowMember adds them later.
-  async createPrivateChannel(name: string, customerUserId: string | null): Promise<string> {
+  // Private text channel: @everyone (role id = guild id) denied; the bot, the
+  // customer and each operator allowed. customerUserId may be null for a
+  // Stripe purchase whose Discord id is not known yet; allowMember adds them
+  // later.
+  async createPrivateChannel(name: string, customerUserId: string | null, operatorIds: string[] = []): Promise<string> {
     const botId = await this.botUserId()
     const overwrites = [
       { id: this.guildId, type: OVERWRITE_ROLE, allow: '0', deny: PERM.VIEW_CHANNEL.toString() },
       { id: botId, type: OVERWRITE_MEMBER, allow: BOT_ALLOW.toString(), deny: '0' },
     ]
-    if (customerUserId) overwrites.push({ id: customerUserId, type: OVERWRITE_MEMBER, allow: MEMBER_ALLOW.toString(), deny: '0' })
+    const members = [customerUserId, ...operatorIds].filter((id): id is string => !!id && id !== botId)
+    for (const id of new Set(members)) overwrites.push({ id, type: OVERWRITE_MEMBER, allow: MEMBER_ALLOW.toString(), deny: '0' })
     const ch = (await this.req('POST', `/guilds/${this.guildId}/channels`, {
       name,
       type: GUILD_TEXT,
       permission_overwrites: overwrites,
     })) as { id: string }
     return ch.id
+  }
+
+  // Single-use invite to this channel, valid 7 days. Needs Create Invite on
+  // the bot's guild role.
+  async createInvite(channelId: string): Promise<string> {
+    const inv = (await this.req('POST', `/channels/${channelId}/invites`, {
+      max_age: INVITE_MAX_AGE,
+      max_uses: 1,
+      unique: true,
+    })) as { code: string }
+    return `https://discord.gg/${inv.code}`
   }
 
   async allowMember(channelId: string, userId: string): Promise<void> {

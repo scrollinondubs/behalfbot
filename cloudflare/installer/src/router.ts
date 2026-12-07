@@ -1,9 +1,9 @@
 // HTTP surface. Pure: index.ts hands in DO stubs, the tests hand in cores.
 //
 //   GET   /healthz                      unauthenticated
-//   POST  /installs                     site bearer   Interface 1
+//   POST  /installs                     site bearer   Interface 1 + host?; answers invite_url too
 //   GET   /installs?status=open         site bearer   open|all|<status>, default open
-//   PATCH /installs/:id                 site bearer   {scheduled_at}
+//   PATCH /installs/:id                 site bearer   {scheduled_at}; 409 slot_taken if another open install holds it
 //   GET   /installs/:id/journal         admin bearer
 //   POST  /installs/:id/homework        admin bearer  {item, state}  until the key form exists
 //   POST  /installs/:id/server          admin bearer  {server_ip, host_key_fp}  until Hetzner create exists
@@ -87,6 +87,8 @@ export interface RouterDeps {
   env: Pick<InstallerSecrets, 'INSTALLER_SITE_SECRET' | 'INSTALLER_ADMIN_SECRET' | 'AUTOPILOT_DRIVER_SECRET'>
   reserve(p: CreatePayload): Promise<{ install_id: string; created: boolean }>
   list(filter: string): Promise<InstallListing[]>
+  claimSlot(installId: string, scheduledAt: number): Promise<{ ok: true; previous: number | null } | { ok: false }>
+  releaseSlot(installId: string, scheduledAt: number, previous: number | null): Promise<void>
   followups(state: FollowupState | 'all', dueBefore: number | null): Promise<FollowupListing[]>
   exists(installId: string): Promise<boolean>
   install(installId: string): InstallApi
@@ -135,7 +137,7 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
     const { install_id, created } = await deps.reserve(parsed.value)
     const reply = await deps.install(install_id).init(parsed.value, install_id, url.origin)
     if (reply.status >= 300) return json(reply.body, reply.status)
-    return json({ install_id: reply.body.install_id, channel_id: reply.body.channel_id }, created ? 201 : 200)
+    return json({ install_id: reply.body.install_id, channel_id: reply.body.channel_id, invite_url: reply.body.invite_url ?? null }, created ? 201 : 200)
   }
 
   if (url.pathname.startsWith('/autopilot/') || /^\/installs\/[^/]+\/autopilot(\/code)?$/.test(url.pathname)) {
@@ -197,7 +199,15 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
   if (route === 'PATCH ') {
     const p = parsePatch(raw)
     if (!p.ok) return json({ error: p.error }, 400)
-    r = await inst.patchSchedule(p.scheduled_at)
+    const claim = await deps.claimSlot(id, p.scheduled_at)
+    if (!claim.ok) return json({ error: 'slot_taken' }, 409)
+    try {
+      r = await inst.patchSchedule(p.scheduled_at)
+    } catch (e) {
+      await deps.releaseSlot(id, p.scheduled_at, claim.previous)
+      throw e
+    }
+    if (r.status >= 300) await deps.releaseSlot(id, p.scheduled_at, claim.previous)
   } else if (route === 'POST /homework') {
     if (typeof body.item !== 'string' || (body.state !== 'pending' && body.state !== 'green')) {
       return json({ error: 'want {item, state: pending|green}' }, 400)
