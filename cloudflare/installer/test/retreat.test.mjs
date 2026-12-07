@@ -387,13 +387,20 @@ test('migration: an InstallDO and registry from before host/invite_url keep thei
     sync: async () => {},
     syncFollowups: async () => {},
   })
-  const core = new InstallCore(deps())
+  const alarms = []
+  const discord = fakeDiscord()
+  const core = new InstallCore({ ...deps(), fetch: discord.fetch, setAlarm: async (at) => { alarms.push(at) } })
   const r = core.row()
   assert.equal(r.install_id, id)
   assert.equal(r.host, null)
   assert.equal(r.invite_url, null)
   assert.deepEqual(items(core), ['discord_bot', 'hetzner_token', 'openai_key', 'agent_gmail'], 'legacy homework untouched')
   new InstallCore(deps()) // a second construction is a no-op
+  // A pre-existing install is not handed an invite or a retry loop.
+  await core.onAlarm()
+  assert.equal(discord.invites().length, 0)
+  assert.deepEqual(alarms, [null])
+  assert.equal(core.row().invite_url, null)
 
   const rsql = sqlite()
   rsql.exec(`CREATE TABLE install_index (install_id TEXT PRIMARY KEY, source TEXT NOT NULL, purchase_id INTEGER, discord_user_id TEXT,
@@ -414,4 +421,17 @@ test('migration: an InstallDO and registry from before host/invite_url keep thei
       invite_url: null,
     },
   ])
+})
+
+test('slots: a PATCH that throws gives the claimed slot back too', async () => {
+  const w = makeWorld()
+  const a = await createInstall(w)
+  const b = await createInstall(w, { ...STRIPE, purchase_id: 43 })
+  const slot = w.clock.s + 86400
+  a.core.patchSchedule = async () => {
+    throw new Error('do unavailable')
+  }
+  await assert.rejects(w.request('PATCH', `/installs/${a.body.install_id}`, { body: { scheduled_at: slot }, ...site }))
+  assert.equal(w.registry.list('all').find((r) => r.install_id === a.body.install_id).scheduled_at, null)
+  assert.equal((await w.request('PATCH', `/installs/${b.body.install_id}`, { body: { scheduled_at: slot }, ...site })).status, 200)
 })

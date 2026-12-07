@@ -60,6 +60,9 @@ const K = {
   // Set while the customer has no member overwrite on the channel (bot-only
   // create, or the overwrite was refused). Each alarm tick retries.
   customerAccessPending: 'customer_access_pending',
+  // Set on channels created by this code, so installs that predate the
+  // invite are not handed one (or a retry loop) after a deploy.
+  inviteWanted: 'invite_wanted',
   inviteFailLogged: 'invite_fail_logged',
   customerAccessFailLogged: 'customer_access_fail_logged',
 } as const
@@ -332,6 +335,7 @@ export class InstallCore {
         }
       }
       this.update({ channel_id: channelId })
+      await this.d.kv.put(K.inviteWanted, true)
       if (!customerIn) await this.d.kv.put(K.customerAccessPending, true)
       await this.appendJournal(
         'note',
@@ -354,7 +358,7 @@ export class InstallCore {
   private async repairChannel(): Promise<void> {
     const r = this.row()
     if (!r || !r.channel_id || r.status === 'closed') return
-    if (!r.invite_url) {
+    if (!r.invite_url && (await this.d.kv.get<boolean>(K.inviteWanted))) {
       try {
         const url = await this.discord().createInvite(r.channel_id)
         this.update({ invite_url: url })
@@ -394,7 +398,8 @@ export class InstallCore {
 
   private async repairsPending(r: InstallRow): Promise<boolean> {
     if (!r.channel_id || r.status === 'closed') return false
-    return !r.invite_url || !!(await this.d.kv.get<boolean>(K.customerAccessPending))
+    if (!r.invite_url && (await this.d.kv.get<boolean>(K.inviteWanted))) return true
+    return !!(await this.d.kv.get<boolean>(K.customerAccessPending))
   }
 
   private homeworkLines(): string {

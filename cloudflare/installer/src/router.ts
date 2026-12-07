@@ -201,7 +201,12 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
     if (!p.ok) return json({ error: p.error }, 400)
     const claim = await deps.claimSlot(id, p.scheduled_at)
     if (!claim.ok) return json({ error: 'slot_taken' }, 409)
-    r = await inst.patchSchedule(p.scheduled_at)
+    try {
+      r = await inst.patchSchedule(p.scheduled_at)
+    } catch (e) {
+      await deps.releaseSlot(id, p.scheduled_at, claim.previous)
+      throw e
+    }
     if (r.status >= 300) await deps.releaseSlot(id, p.scheduled_at, claim.previous)
   } else if (route === 'POST /homework') {
     if (typeof body.item !== 'string' || (body.state !== 'pending' && body.state !== 'green')) {
