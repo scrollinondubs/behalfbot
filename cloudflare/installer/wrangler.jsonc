@@ -60,7 +60,7 @@
   //                           before deploying.
   "vars": {
     "OPERATOR_GITHUB_LOGIN": "jacketyjax",
-    "OPERATOR_DISCORD_IDS": ""
+    "OPERATOR_DISCORD_IDS": "1487066153309311036,925210608310312991"
   }
   // Secrets (set via `wrangler secret put <NAME>`, never in this file). The
   // set is closed; customer secrets are per-install DO storage, never here.
