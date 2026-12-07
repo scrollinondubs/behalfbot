@@ -32,7 +32,7 @@ async function withToken(w) {
 
 const hz = (w) => w.discord.calls.filter((c) => c.host === 'api.hetzner.cloud')
 
-test('hetzner token: admin only, validated, stored, marks homework green, never journaled', async () => {
+test('hetzner token: admin only, validated, stored, never journaled; adds no homework row to a new install', async () => {
   const w = makeWorld()
   const { body, core } = await createInstall(w)
   const path = `/installs/${body.install_id}/hetzner-token`
@@ -40,12 +40,12 @@ test('hetzner token: admin only, validated, stored, marks homework green, never 
   assert.equal((await w.request('PUT', path, { body: { token: 'short' }, ...admin })).status, 400)
   assert.equal((await w.request('PUT', path, { body: { token: HZ_TOKEN }, ...admin })).status, 200)
   assert.equal(await w.stores.get(body.install_id).get('hetzner_token'), HZ_TOKEN)
-  assert.ok(core.journalView().body.homework.some((h) => h.item === 'hetzner_token' && h.state === 'green'))
+  assert.ok(!core.journalView().body.homework.some((h) => h.item === 'hetzner_token'), 'hetzner_token is not seeded any more')
   assert.ok(!JSON.stringify(core.journalView().body).includes(HZ_TOKEN))
   for (const c of w.discord.calls) assert.ok(!(c.body ?? '').includes(HZ_TOKEN))
 })
 
-test('create server: cx23 nbg1 ubuntu-24.04 in the customer project, our key injected, host key pinned from cloud-init', async () => {
+test('create server: cx33 nbg1 ubuntu-24.04 in the customer project, our key injected, host key pinned from cloud-init', async () => {
   const w = makeWorld()
   w.discord.state.hetzner = hetznerOk()
   const { body, core } = await withToken(w)
@@ -66,7 +66,7 @@ test('create server: cx23 nbg1 ubuntu-24.04 in the customer project, our key inj
   assert.equal(JSON.parse(calls[0].body).public_key, pub)
 
   const srv = JSON.parse(calls[1].body)
-  assert.equal(srv.server_type, 'cx23')
+  assert.equal(srv.server_type, 'cx33')
   assert.equal(srv.location, 'nbg1')
   assert.equal(srv.image, 'ubuntu-24.04')
   assert.deepEqual(srv.ssh_keys, [7001])

@@ -3,7 +3,7 @@
 // fetch. Everything that writes to the journal or to Discord goes through
 // appendJournal / say, which redact first.
 
-import { DiscordClient, channelName } from './discord.ts'
+import { DiscordClient, DiscordError, channelName, parseOperatorIds } from './discord.ts'
 import { Redactor } from './redact.ts'
 import {
   allGreen,
@@ -12,13 +12,16 @@ import {
   gcDecision,
   startDecision,
   HOUR,
+  RECHECK_EVERY,
   WALL_CLOCK_CAP,
   type HomeworkState,
 } from './rules.ts'
 import {
   gatingHomework,
   ADVISORY_HOMEWORK,
-  HOMEWORK_ITEMS,
+  ADDED_INSTALL_COLUMNS,
+  addColumns,
+  homeworkFor,
   HOMEWORK_LABELS,
   INSTALL_DDL,
   type FollowupRow,
@@ -32,7 +35,7 @@ import { fingerprintOf, generateEd25519, generateInstallKey, keyComment } from '
 import { assertPinned, SshTransport, type RunOpts, type RunResult } from './transport.ts'
 import type { CreatePayload } from './payload.ts'
 import type { FollowupCreate, FollowupPatch } from './followups.ts'
-import type { FetchLike, InstallerSecrets, KvLike, Reply, SqlLike } from './types.ts'
+import type { FetchLike, InstallerSecrets, InstallerVars, KvLike, Reply, SqlLike } from './types.ts'
 
 // Hetzner images log in as root. TODO(runbook): switch to a sudo user once
 // the runbook creates one, and key removal follows whichever user we use.
@@ -54,7 +57,15 @@ const K = {
   startMissPosted: 'start_miss_posted',
   startChecks: 'start_checks',
   hetznerServerId: 'hetzner_server_id',
+  // Set while the customer has no member overwrite on the channel (bot-only
+  // create, or the overwrite was refused). Each alarm tick retries.
+  customerAccessPending: 'customer_access_pending',
+  inviteFailLogged: 'invite_fail_logged',
+  customerAccessFailLogged: 'customer_access_fail_logged',
 } as const
+
+// Posted once at the slot of an admin install, which a person runs live.
+export const ADMIN_START_MESSAGE = "It's install time. Jax will be with you here in a moment."
 
 // Fixed probes for the admin probe route. Arbitrary commands only ever come
 // from the runbook agent, never over HTTP.
@@ -96,7 +107,7 @@ export function agentRepoCommand(operatorLogin: string, repoName: string): strin
 export interface InstallDeps {
   sql: SqlLike
   kv: KvLike
-  env: InstallerSecrets & { OPERATOR_GITHUB_LOGIN?: string }
+  env: InstallerSecrets & InstallerVars
   fetch: FetchLike
   now: () => number
   setAlarm: (atMs: number | null) => Promise<void>
@@ -135,6 +146,7 @@ export class InstallCore {
   constructor(d: InstallDeps) {
     this.d = d
     for (const ddl of INSTALL_DDL) d.sql.exec(ddl)
+    addColumns(d.sql, ADDED_INSTALL_COLUMNS)
   }
 
   private nowS(): number {
@@ -182,6 +194,8 @@ export class InstallCore {
       channel_id: r.channel_id,
       status: r.status,
       scheduled_at: r.scheduled_at,
+      host: r.host,
+      invite_url: r.invite_url,
     }
     // A failed push leaves the listing stale until the next change; the
     // install row itself is unaffected.
@@ -256,7 +270,7 @@ export class InstallCore {
       const now = this.nowS()
       this.d.sql.exec(
         `INSERT INTO install (install_id, source, purchase_id, customer_name, customer_email, discord_user_id, channel_id,
-          status, scheduled_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+          status, scheduled_at, created_at, updated_at, host) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
         installId,
         p.source,
         p.purchase_id,
@@ -267,8 +281,9 @@ export class InstallCore {
         p.scheduled_at,
         now,
         now,
+        p.host,
       )
-      for (const item of HOMEWORK_ITEMS) {
+      for (const item of homeworkFor(p.host)) {
         this.d.sql.exec("INSERT INTO homework (install_id, item, state, updated_at) VALUES (?, ?, 'pending', ?)", installId, item, now)
       }
       await this.d.kv.put(K.origin, origin)
@@ -277,11 +292,11 @@ export class InstallCore {
       const key = await generateInstallKey(installId)
       await this.d.kv.put(K.privateKey, key.privateKeyPem)
       await this.d.kv.put(K.publicKey, key.publicKey)
-      await this.appendJournal('note', `install created from ${p.source}${p.purchase_id ? ` purchase ${p.purchase_id}` : ''}; per-install ed25519 key generated`)
+      await this.appendJournal('note', `install created from ${p.source}${p.purchase_id ? ` purchase ${p.purchase_id}` : ''} on ${p.host}; per-install ed25519 key generated`)
       row = this.requireRow()
     }
     if (row.install_id !== installId) return { status: 409, body: { error: 'install_id mismatch' } }
-    if (row.channel_id) return { status: 200, body: { install_id: row.install_id, channel_id: row.channel_id } }
+    if (row.channel_id) return { status: 200, body: { install_id: row.install_id, channel_id: row.channel_id, invite_url: row.invite_url } }
 
     // Channel creation is retried on every repeat POST until it succeeds.
     try {
@@ -296,19 +311,90 @@ export class InstallCore {
         }
       }
       const name = channelName(row.customer_name ?? username ?? 'customer')
-      const channelId = await this.discord().createPrivateChannel(name, customerId)
+      const operators = parseOperatorIds(this.d.env.OPERATOR_DISCORD_IDS)
+      let channelId: string
+      let customerIn = customerId !== null
+      try {
+        channelId = await this.discord().createPrivateChannel(name, customerId, operators)
+      } catch (e) {
+        // A member overwrite for someone Discord will not take (not in the
+        // guild yet, a mistyped operator id) must not block the channel:
+        // create it bot-only, then add each member on its own.
+        const refused = e instanceof DiscordError && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 403 && e.status !== 429
+        if (!refused || (!customerId && operators.length === 0)) throw e
+        await this.appendJournal('note', `channel create with member overwrites refused, creating it bot-only: ${errText(e)}`)
+        channelId = await this.discord().createPrivateChannel(name, null)
+        customerIn = false
+        for (const op of operators) {
+          await this.discord()
+            .allowMember(channelId, op)
+            .catch((err) => this.appendJournal('note', `could not add operator ${op} to channel ${channelId}: ${errText(err)}`))
+        }
+      }
       this.update({ channel_id: channelId })
-      await this.appendJournal('note', `created private channel ${channelId}${customerId ? '' : ' (customer not resolved yet: bot-only until their Discord id is known)'}`)
-      // TODO(stripe): when discord_username does not resolve, nobody but the
-      // bot can see the channel. Resolve later and call allowMember.
+      if (!customerIn) await this.d.kv.put(K.customerAccessPending, true)
+      await this.appendJournal(
+        'note',
+        `created private channel ${channelId}${operators.length ? ` with ${operators.length} operator(s)` : ''}${customerIn ? '' : ' (customer not on the channel yet: retried on each alarm tick)'}`,
+      )
       await this.postWelcome()
     } catch (e) {
       await this.appendJournal('note', `channel create failed, will retry on the next POST: ${errText(e)}`)
       return { status: 502, body: { error: 'discord_unavailable', install_id: installId } }
     }
+    await this.repairChannel()
     await this.arm()
     const r = this.requireRow()
-    return { status: 201, body: { install_id: r.install_id, channel_id: r.channel_id } }
+    return { status: 201, body: { install_id: r.install_id, channel_id: r.channel_id, invite_url: r.invite_url } }
+  }
+
+  // Work on the channel that may fail and is retried on each alarm tick: the
+  // single-use invite, and the customer's member overwrite. Each failure is
+  // journaled once until it succeeds; each success once.
+  private async repairChannel(): Promise<void> {
+    const r = this.row()
+    if (!r || !r.channel_id || r.status === 'closed') return
+    if (!r.invite_url) {
+      try {
+        const url = await this.discord().createInvite(r.channel_id)
+        this.update({ invite_url: url })
+        await this.d.kv.delete(K.inviteFailLogged)
+        await this.appendJournal('note', 'created a single-use invite to the channel (7 days)')
+      } catch (e) {
+        if (!(await this.d.kv.get<boolean>(K.inviteFailLogged))) {
+          await this.d.kv.put(K.inviteFailLogged, true)
+          await this.appendJournal('note', `invite create failed, retrying on each alarm tick: ${errText(e)}`)
+        }
+      }
+    }
+    if (!(await this.d.kv.get<boolean>(K.customerAccessPending))) return
+    let customerId = r.discord_user_id
+    const username = await this.d.kv.get<string>(K.discordUsername)
+    if (!customerId && username) {
+      try {
+        customerId = await this.discord().findMemberByUsername(username)
+        if (customerId) this.update({ discord_user_id: customerId })
+      } catch {
+        // Retried on the next tick.
+      }
+    }
+    if (!customerId) return
+    try {
+      await this.discord().allowMember(r.channel_id, customerId)
+      await this.d.kv.delete(K.customerAccessPending)
+      await this.d.kv.delete(K.customerAccessFailLogged)
+      await this.appendJournal('note', `customer ${customerId} added to channel ${r.channel_id}`)
+    } catch (e) {
+      if (!(await this.d.kv.get<boolean>(K.customerAccessFailLogged))) {
+        await this.d.kv.put(K.customerAccessFailLogged, true)
+        await this.appendJournal('note', `could not add customer ${customerId} to the channel yet, retrying on each alarm tick: ${errText(e)}`)
+      }
+    }
+  }
+
+  private async repairsPending(r: InstallRow): Promise<boolean> {
+    if (!r.channel_id || r.status === 'closed') return false
+    return !r.invite_url || !!(await this.d.kv.get<boolean>(K.customerAccessPending))
   }
 
   private homeworkLines(): string {
@@ -408,7 +494,9 @@ export class InstallCore {
     if (!HETZNER_TOKEN_RE.test(token)) return { status: 400, body: { error: 'that does not look like a Hetzner Cloud API token' } }
     await this.d.kv.put(K.hetznerToken, token)
     await this.appendJournal('note', 'Hetzner project token saved (value never logged)', { stepName: 'secrets' })
-    await this.setHomework('hetzner_token', 'green')
+    // Only installs created before the homework split have this item; on newer
+    // ones setHomework would add it back as a new row.
+    if (this.homework().some((h) => h.item === 'hetzner_token')) await this.setHomework('hetzner_token', 'green')
     return { status: 200, body: { install_id: r.install_id, saved: true } }
   }
 
@@ -699,6 +787,18 @@ export class InstallCore {
     await this.escalate('install is due but the runbook agent is not built yet; run this one by hand', { step: 0, stepName: 'start' })
   }
 
+  // An admin install is run live by a person in the channel, so homework does
+  // not gate it and there is no homework escalation. The 4h wall-clock cap
+  // still applies from here.
+  private async startAdminRun(r: InstallRow): Promise<void> {
+    this.update({ status: 'running' })
+    await this.d.kv.put(K.runStartedAt, this.nowS())
+    await this.d.kv.delete(K.startNextCheck)
+    const pending = gatingHomework(this.homework()).filter((h) => h.state !== 'green').map((h) => h.item)
+    await this.appendJournal('note', `slot reached: admin install running${pending.length ? ` (homework not gating: ${pending.join(', ')} pending)` : ''}`, { stepName: 'start' })
+    await this.say(r.channel_id, ADMIN_START_MESSAGE)
+  }
+
   async escalate(reason: string, o: EscalateOpts = {}): Promise<void> {
     const r = this.requireRow()
     this.update({ status: 'needs_human' })
@@ -755,14 +855,26 @@ export class InstallCore {
       return
     }
     const now = this.nowS()
-    if (r.status === 'scheduled' && r.scheduled_at !== null) await this.applyStartRule(r, now)
-    else if (r.status === 'running') await this.enforceCaps()
-    else if (r.status === 'done' || r.status === 'failed') await this.applyGc(now)
+    await this.repairChannel()
+    // Repair ticks can fire between the start rule's own checks; those must
+    // not count as checks.
+    const startDue = (await this.d.kv.get<number>(K.startNextCheck)) ?? r.scheduled_at
+    const gcRetry = await this.d.kv.get<number>(K.gcRetryAfter)
+    if (r.status === 'scheduled' && r.scheduled_at !== null) {
+      if (startDue !== null && now >= startDue) await this.applyStartRule(this.requireRow(), now)
+    } else if (r.status === 'running') await this.enforceCaps()
+    else if (r.status === 'done' || r.status === 'failed') {
+      if (gcRetry == null || now >= gcRetry) await this.applyGc(now)
+    }
     await this.arm()
     await this.flush()
   }
 
   private async applyStartRule(r: InstallRow, now: number): Promise<void> {
+    if (r.source === 'admin') {
+      if (now >= (r.scheduled_at as number)) await this.startAdminRun(r)
+      return
+    }
     const hw = gatingHomework(this.homework())
     const d = startDecision({ now, scheduledAt: r.scheduled_at as number, homework: hw.map((h) => h.state) })
     if (d.action === 'wait_slot') return
@@ -845,6 +957,7 @@ export class InstallCore {
       const d = gcDecision({ now, base: gcBase(r.last_customer_msg_at, await this.gcEligibleSince(r)), warnedAt: r.close_warned_at })
       next = Math.max(d.action === 'none' ? d.next : now, retry ?? 0)
     }
+    if (r && (await this.repairsPending(r))) next = Math.min(next ?? Infinity, now + RECHECK_EVERY)
     await this.d.setAlarm(next === null ? null : Math.max(next, now) * 1000)
   }
 

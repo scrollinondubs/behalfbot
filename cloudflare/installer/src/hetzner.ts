@@ -7,7 +7,7 @@ import type { FetchLike } from './types.ts'
 
 const API = 'https://api.hetzner.cloud/v1'
 
-export const SERVER_TYPE = 'cx23'
+export const SERVER_TYPE = 'cx33'
 export const LOCATION = 'nbg1'
 export const IMAGE = 'ubuntu-24.04'
 

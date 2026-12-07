@@ -3,7 +3,7 @@
 // so two concurrent POSTs for the same purchase cannot both get a new id.
 
 import { newInstallId } from './ids.ts'
-import { REGISTRY_DDL } from './schema.ts'
+import { ADDED_REGISTRY_COLUMNS, REGISTRY_DDL, addColumns } from './schema.ts'
 import type { SqlLike } from './types.ts'
 import type { CreatePayload } from './payload.ts'
 import type { FollowupRow, FollowupState, InstallListing } from './schema.ts'
@@ -21,11 +21,12 @@ export class RegistryCore {
     this.sql = o.sql
     this.now = o.now
     for (const ddl of REGISTRY_DDL) this.sql.exec(ddl)
+    addColumns(this.sql, ADDED_REGISTRY_COLUMNS)
   }
 
   // Idempotent on purchase_id (any source), and on discord_user_id for admin
   // installs while one is still open.
-  reserve(p: Pick<CreatePayload, 'source' | 'purchase_id' | 'discord_user_id' | 'customer_name' | 'scheduled_at'>): { install_id: string; created: boolean } {
+  reserve(p: Pick<CreatePayload, 'source' | 'purchase_id' | 'discord_user_id' | 'customer_name' | 'scheduled_at' | 'host'>): { install_id: string; created: boolean } {
     if (p.purchase_id !== null) {
       const hit = this.sql
         .exec('SELECT install_id FROM install_index WHERE purchase_id = ? ORDER BY created_at LIMIT 1', p.purchase_id)
@@ -44,8 +45,8 @@ export class RegistryCore {
     const nowMs = this.now()
     const install_id = newInstallId(nowMs)
     this.sql.exec(
-      `INSERT INTO install_index (install_id, source, purchase_id, discord_user_id, open, created_at, customer_name, status, scheduled_at)
-        VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+      `INSERT INTO install_index (install_id, source, purchase_id, discord_user_id, open, created_at, customer_name, status, scheduled_at, host)
+        VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
       install_id,
       p.source,
       p.purchase_id,
@@ -54,6 +55,7 @@ export class RegistryCore {
       p.customer_name,
       p.scheduled_at === null ? 'homework' : 'scheduled',
       p.scheduled_at,
+      p.host,
     )
     return { install_id, created: true }
   }
@@ -66,12 +68,14 @@ export class RegistryCore {
   // admin idempotency key.
   sync(s: InstallListing): void {
     this.sql.exec(
-      'UPDATE install_index SET customer_name = ?, discord_user_id = ?, channel_id = ?, status = ?, scheduled_at = ?, open = ? WHERE install_id = ?',
+      'UPDATE install_index SET customer_name = ?, discord_user_id = ?, channel_id = ?, status = ?, scheduled_at = ?, host = ?, invite_url = ?, open = ? WHERE install_id = ?',
       s.customer_name,
       s.discord_user_id,
       s.channel_id,
       s.status,
       s.scheduled_at,
+      s.host,
+      s.invite_url,
       s.status === 'closed' ? 0 : 1,
       s.install_id,
     )
@@ -79,10 +83,34 @@ export class RegistryCore {
 
   // filter: 'open' (anything not closed), 'all', or one exact status.
   list(filter: string): InstallListing[] {
-    const cols = 'install_id, source, purchase_id, customer_name, discord_user_id, channel_id, status, scheduled_at'
+    const cols = 'install_id, source, purchase_id, customer_name, discord_user_id, channel_id, status, scheduled_at, host, invite_url'
     if (filter === 'all') return this.sql.exec(`SELECT ${cols} FROM install_index ORDER BY created_at`).toArray() as InstallListing[]
     if (filter === 'open') return this.sql.exec(`SELECT ${cols} FROM install_index WHERE open = 1 ORDER BY created_at`).toArray() as InstallListing[]
     return this.sql.exec(`SELECT ${cols} FROM install_index WHERE status = ? ORDER BY created_at`, filter).toArray() as InstallListing[]
+  }
+
+  // PATCH /installs/:id. Check and write with no await in between, like
+  // reserve(), so two bookings of one slot cannot both win. A slot is held by
+  // any other install that is not closed, done or failed. The caller puts
+  // `previous` back with releaseSlot if the install then refuses the change.
+  claimSlot(installId: string, scheduledAt: number): { ok: true; previous: number | null } | { ok: false } {
+    const held = this.sql
+      .exec(
+        "SELECT 1 AS x FROM install_index WHERE scheduled_at = ? AND install_id != ? AND open = 1 AND status NOT IN ('done', 'failed') LIMIT 1",
+        scheduledAt,
+        installId,
+      )
+      .toArray()
+    if (held.length) return { ok: false }
+    const prev = this.sql.exec('SELECT scheduled_at FROM install_index WHERE install_id = ?', installId).toArray()[0] as
+      | { scheduled_at: number | null }
+      | undefined
+    this.sql.exec('UPDATE install_index SET scheduled_at = ? WHERE install_id = ?', scheduledAt, installId)
+    return { ok: true, previous: prev?.scheduled_at ?? null }
+  }
+
+  releaseSlot(installId: string, scheduledAt: number, previous: number | null): void {
+    this.sql.exec('UPDATE install_index SET scheduled_at = ? WHERE install_id = ? AND scheduled_at = ?', previous, installId, scheduledAt)
   }
 
   // Called by an InstallDO after any followup change, with that install's

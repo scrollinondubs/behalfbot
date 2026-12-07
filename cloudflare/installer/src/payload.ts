@@ -1,5 +1,7 @@
 // Interface 1 request validation (CONTRACT.md).
 
+import type { InstallHost } from './schema.ts'
+
 export interface CreatePayload {
   source: 'stripe' | 'admin'
   purchase_id: number | null
@@ -9,6 +11,7 @@ export interface CreatePayload {
   discord_username: string | null
   variant: string | null
   scheduled_at: number | null
+  host: InstallHost
 }
 
 const SNOWFLAKE = /^\d{17,20}$/
@@ -50,11 +53,16 @@ export function parseCreate(raw: unknown): { ok: true; value: CreatePayload } | 
     return { ok: false, error: 'discord_user_id must be a Discord snowflake' }
   }
   if (scheduled_at === undefined) return { ok: false, error: 'scheduled_at must be unix seconds or null' }
+  // 'hosted' is the site's name for a Hetzner box we run for them.
+  let host: InstallHost
+  if (r.host === undefined || r.host === null || r.host === 'hosted' || r.host === 'hetzner') host = 'hetzner'
+  else if (r.host === 'mac') host = 'mac'
+  else return { ok: false, error: 'host must be hetzner, mac or hosted' }
   if (r.source === 'stripe' && purchase_id === null) return { ok: false, error: 'stripe installs need purchase_id' }
   if (r.source === 'admin' && discord_user_id === null) return { ok: false, error: 'admin installs need discord_user_id' }
   return {
     ok: true,
-    value: { source: r.source, purchase_id, customer_name, customer_email, discord_user_id, discord_username, variant, scheduled_at },
+    value: { source: r.source, purchase_id, customer_name, customer_email, discord_user_id, discord_username, variant, scheduled_at, host },
   }
 }
 
