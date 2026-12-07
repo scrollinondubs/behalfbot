@@ -1,7 +1,7 @@
 // HTTP surface. Pure: index.ts hands in DO stubs, the tests hand in cores.
 //
 //   GET   /healthz                      unauthenticated
-//   POST  /installs                     site bearer   Interface 1
+//   POST  /installs                     site bearer   Interface 1 + host?; answers invite_url too
 //   GET   /installs?status=open         site bearer   open|all|<status>, default open
 //   PATCH /installs/:id                 site bearer   {scheduled_at}; 409 slot_taken if another open install holds it
 //   GET   /installs/:id/journal         admin bearer
