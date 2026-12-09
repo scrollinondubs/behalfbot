@@ -237,8 +237,8 @@ is gone.
 | 7.6 Check the fingerprint | customer | their own console |
 | 7.7 Sealed key form | customer | browser |
 | 7.8 Key intake | the box | systemd timer, or the customer runs it |
-| 7.9 On-box setup | customer | their own console, guided in Discord |
-| 7.10 Claude login | customer | one command on their own console |
+| 7.9 Ready the box | operator, before 7.5 | the box |
+| 7.10 `sudo behalfbot-finish` | customer | their own console |
 
 ### 7.1 Vanilla box
 
@@ -337,38 +337,105 @@ user, mode 0600), and acks, so the Worker deletes them. The install journal
 shows `box acked and Worker deleted sealed blobs: <items>`. The customer can
 also run it by hand: `sudo behalfbot-key-intake pull` prints only item names.
 
-### 7.9 On-box setup
+### 7.9 Ready the box before lockout
 
-Everything that needs a key runs on the box as the box, never as the
-operator. Until the bot can drive this itself, the customer runs each step
-from their own console while we guide them, one step per message, in the
-install channel:
+After lockout the customer can only type into the Hetzner web console, where
+copy and paste is unreliable, so the whole on-box setup is one short command
+(7.10). Everything it reads has to be on the box before 7.5. None of it is a
+secret. As the operator, while you still have root:
+
+1. Provision (7.1): bot user, chassis clone at `~<bot>/behalfbot`, customer
+   home at `~<bot>/.behalfbot`, Docker, the derived image and the compose
+   `.env` and override. **Build the image now**: the finisher runs bootstrap in
+   it and does not build it.
+2. `key-intake.py init` (7.2). It also installs
+   `/usr/local/sbin/behalfbot-finish`, root-owned. Check it is there.
+3. Register the box key (7.3).
+4. Fill the customer `.env` (`~<bot>/.behalfbot/.env`):
+
+   | Key | Value |
+   |---|---|
+   | `INSTANCE_NAME` | The bot's display name. Required. |
+   | `INSTALLER_DISCORD_USER_ID` | The customer's numeric Discord user id. Required. |
+   | `CHASSIS_PRINCIPAL_USER_ID` | Same id. |
+   | `DISCORD_PRIMARY_CHANNEL_ID` | The conversation channel, if the customer can give you its id. Otherwise the webhook step sets it from `#general`. |
+   | `CLAUDE_MODEL` | Optional. `claude-opus-5-5` when the customer's plan includes Opus; adds `--model` to the session. |
+
+   Set `identity.assistant.name` and `identity.principal.full_name` in
+   `chassis.config.yaml` (section 3). The finisher stops at step 0 with a
+   plain message if `INSTANCE_NAME` or the Discord user id is missing.
+5. The customer's Discord server, app and invite (section 2, steps 1 to 3)
+   can happen before or after lockout, but the bot must be in their server
+   before they run the finisher: it creates `#briefings` and `#ops` there.
+
+Then lock out (7.5), and send the sealed form link (7.7) with the
+fingerprint check (7.6).
+
+### 7.10 The customer types `sudo behalfbot-finish`
+
+In the console from 7.4, logged in as root (so `sudo` is optional), the
+customer types:
 
 ```bash
-sudo -iu <bot>
-python3 ~/behalfbot/chassis/scripts/discord-create-webhooks.py --customer-home ~/.behalfbot
-CHASSIS_HOME=~/behalfbot CUSTOMER_HOME=~/.behalfbot bash ~/behalfbot/bootstrap.sh
+sudo behalfbot-finish
 ```
 
-The first line gives them a shell as the bot, so `~` is the bot's home in the
-next two. The paths assume the default chassis clone at `~/behalfbot`; change
-them if this install put it elsewhere. Section 3 lists what bootstrap reads.
-Not yet run end to end in this order: the first sealed install should check
-each line before the next customer gets it.
+It reads the bot user from the key-intake config and the names from the
+customer `.env`, and prints plain progress, never a value:
 
-### 7.10 Claude login (decided 2026-12-09)
+1. **Your keys.** Pulls the sealed keys now and waits (up to 20 minutes,
+   checking every 20 seconds) until the Discord bot token is on the box. The
+   customer can run it before or after filling in the sealed form.
+2. **Discord channels.** As the bot: `discord-create-webhooks.py`. Skipped if
+   both webhook URLs are set.
+3. **Setting up the assistant.** As the bot, from `~/behalfbot`, the same
+   bootstrap as the hand-run:
+   `docker compose -f docker-compose.yml run --rm -e CHASSIS_HOME=/app -e BOT_NAME=<bot> -e INSTANCE_NAME=<Name> chassis bootstrap`.
+   Skipped on a re-run once it has succeeded
+   (`~/.behalfbot/state/finish-bootstrap.done`).
+4. **Who may talk to the bot.** Checks `access.json` allowlists
+   `INSTALLER_DISCORD_USER_ID`, and runs `bootstrap-discord-access.sh` if not.
+5. **Claude settings.** Installs the Discord plugin with
+   `claude plugin install discord@claude-plugins-official --scope user`
+   (no login needed), and pre-answers the screens before the login: theme and
+   onboarding (`hasCompletedOnboarding`), folder trust for `/app/customer`,
+   and bypass mode (`skipDangerousModePermissionPrompt`). MCP servers whose key
+   is still a `<PLACEHOLDER>` in `.mcp.json` start disabled
+   (`disabledMcpjsonServers`), the rest enabled.
+6. **Keep the bot running.** Writes `~<bot>/<bot>-discord-up.sh`, which starts
+   tmux session `<bot>-discord` running
+   `docker compose run --rm -it -e DISABLE_AUTOUPDATER=1 --name <bot>-discord chassis claude --channels plugin:discord@claude-plugins-official --dangerously-skip-permissions --effort high`
+   (plus `--model` from `CLAUDE_MODEL`), and the `<bot>-discord.service`
+   (oneshot, `User=<bot>`, `KillMode=process`, or systemd kills the tmux
+   server as soon as the oneshot exits) and `<bot>-discord.timer` (every 5
+   minutes). Without systemd it says so and starts the session once.
 
-Sean's call: after lockout, **the customer runs one command on their own box**
-and we guide them in the install channel. The login code is pasted only on
-their console; we never see it.
+Then the login. It prints what comes next and waits for Enter:
 
-Today that is `sudo -iu <bot>`, then `cd ~/.behalfbot && claude` (bootstrap
-pre-seeds folder trust for that directory), and the customer walks the screens in section 5 themselves (theme, login, trust, the
-MCP picker, bypass mode, then
-`/plugin install discord@claude-plugins-official`). A first-login script that
-answers every screen except the login itself is the follow-up; it is not
-written yet because the `~/.claude.json` keys it would pre-seed have to be
-checked against the installed CLI first.
+> Type /login and press Enter, choose 1 (Claude account with subscription),
+> open the link it shows on your phone or computer, approve, then paste the
+> code back here and press Enter. When it says you are logged in, press
+> Ctrl-b, let go, then press d. That leaves the bot running.
+
+It attaches them to the tmux session as the bot. Claude starts straight at its
+prompt with "Not logged in · Run /login": no theme, trust or bypass screen.
+The login code is pasted only on their console; we never see it. When they
+detach, the finisher sees `~/.claude/.credentials.json` and restarts the
+session once, because **Claude ignores `--channels` until it is logged in**
+("Channels are not currently available"), so the session that did the login
+has Discord off. Then it tells them to DM the bot.
+
+On any failure it prints the step and one line to send us:
+`behalfbot-finish stopped at step N`, with a photo of the screen. The details
+are in `/var/log/behalfbot-finish.log` (root only). Running it again carries
+on from where it stopped.
+
+**Not yet seen on a real box:** the screens after a real login (the MCP
+picker and bypass prompt are pre-answered with keys the CLI accepts, but
+whether either still appears after login was not checkable without an
+account), and Ctrl-b passing through the Hetzner web console. If the bypass
+prompt does appear, the customer picks "Yes, I accept". The first sealed
+install should watch for both.
 
 ### Known limits
 

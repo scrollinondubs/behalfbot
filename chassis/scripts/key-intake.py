@@ -14,7 +14,8 @@ Commands (all as root):
       Makes the box keypair (RSA-4096, openssl) and a random fetch token,
       both root 0600 under /etc/behalfbot/key-intake/, copies this script to
       /usr/local/sbin/behalfbot-key-intake (root-owned, so the bot user
-      cannot change what root runs), and installs a systemd timer that runs
+      cannot change what root runs), installs behalfbot-finish.sh beside it as
+      /usr/local/sbin/behalfbot-finish, and installs a systemd timer that runs
       `pull` every minute. Prints one JSON line of public values only:
       public_key, fp and token_sha256, for PUT /installs/:id/box-key.
       Safe to re-run; --rotate makes a new keypair and token.
@@ -57,6 +58,8 @@ import urllib.request
 SEAL_PREFIX = "bbsealed1"
 KEY_BITS = 4096
 SBIN = "/usr/local/sbin/behalfbot-key-intake"
+FINISH_SRC = "behalfbot-finish.sh"
+FINISH_SBIN = "/usr/local/sbin/behalfbot-finish"
 UNIT_DIR = "/etc/systemd/system"
 UNIT = "behalfbot-key-intake"
 USER_RE = re.compile(r"^[a-z][a-z0-9]{1,20}$")
@@ -195,12 +198,21 @@ def unit_files(sbin: str) -> dict[str, str]:
     }
 
 
-def install_self_and_timer() -> None:
-    tmp = SBIN + ".tmp"
-    shutil.copyfile(os.path.realpath(__file__), tmp)
+def install_root_copy(src: str, dest: str) -> None:
+    tmp = dest + ".tmp"
+    shutil.copyfile(src, tmp)
     os.chown(tmp, 0, 0)
     os.chmod(tmp, 0o755)
-    os.replace(tmp, SBIN)
+    os.replace(tmp, dest)
+
+
+def install_self_and_timer() -> None:
+    install_root_copy(os.path.realpath(__file__), SBIN)
+    # The customer's one command after lockout (runbook 7.9). Root-owned for
+    # the same reason as this script: the bot user must not change what root runs.
+    finish = os.path.join(os.path.dirname(os.path.realpath(__file__)), FINISH_SRC)
+    if os.path.isfile(finish):
+        install_root_copy(finish, FINISH_SBIN)
     for name, text in unit_files(SBIN).items():
         with open(f"{UNIT_DIR}/{name}", "w") as f:
             f.write(text)

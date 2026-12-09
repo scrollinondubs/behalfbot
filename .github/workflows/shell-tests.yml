@@ -19,6 +19,9 @@ on:
       - 'chassis/scripts/test-instance-prefix.sh'
       - 'chassis/scripts/bootstrap-discord-access.sh'
       - 'chassis/scripts/test-bootstrap-discord-access.sh'
+      - 'chassis/scripts/behalfbot-finish.sh'
+      - 'chassis/scripts/test-behalfbot-finish.sh'
+      - 'chassis/scripts/key-intake.py'
       - 'chassis/scripts/_env.sh'
       - 'chassis/scripts/resolve-plugin-root.sh'
       - 'chassis/scripts/test-plugin-root-resolution.sh'
@@ -113,6 +116,9 @@ on:
       - 'chassis/scripts/test-instance-prefix.sh'
       - 'chassis/scripts/bootstrap-discord-access.sh'
       - 'chassis/scripts/test-bootstrap-discord-access.sh'
+      - 'chassis/scripts/behalfbot-finish.sh'
+      - 'chassis/scripts/test-behalfbot-finish.sh'
+      - 'chassis/scripts/key-intake.py'
       - 'chassis/scripts/_env.sh'
       - 'chassis/scripts/resolve-plugin-root.sh'
       - 'chassis/scripts/test-plugin-root-resolution.sh'
@@ -814,3 +820,17 @@ jobs:
       # plugin keys are written on a fresh file, added to a chassis-only file,
       # and merged into a plugin-managed file without dropping anything.
       - run: bash chassis/scripts/test-bootstrap-discord-access.sh
+
+  behalfbot-finish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # After lockout the customer can only type into the Hetzner web console,
+      # so the whole on-box setup is one command. Runs it as root in a
+      # throwaway Ubuntu 24.04 container (it makes a user and writes /etc):
+      # real key-intake init, runuser and tmux; the key pull, docker and
+      # systemctl stubbed. Proves step order and user, re-runs skip finished
+      # steps, a failure names its step and a re-run continues, no systemd
+      # degrades with a message, a login restarts the session once, and no key
+      # value is printed.
+      - run: docker run --rm -v "$PWD":/src:ro ubuntu:24.04 bash /src/chassis/scripts/test-behalfbot-finish.sh
