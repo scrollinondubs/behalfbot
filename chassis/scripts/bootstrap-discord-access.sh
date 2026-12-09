@@ -24,6 +24,14 @@
 # Output:
 #   $CLAUDE_ACCESS_FILE (default ~/.claude/channels/discord/access.json)
 #
+#   The discord@claude-plugins-official plugin reads only dmPolicy, allowFrom,
+#   groups{<channel_id>: {requireMention, allowFrom}} and pending. The chassis
+#   keeps its own policy/channels{key, allow, requireMention} record, and every
+#   run derives the plugin keys from it: allowFrom and each group's allowFrom
+#   gain the principal, a group missing from groups is added with the chassis
+#   requireMention, dmPolicy is set to allowlist only when absent, and pending,
+#   ackReaction, mentionPatterns and anything else already there are kept.
+#
 # Idempotency:
 #   - Re-running is safe. Existing entries are preserved unless they conflict
 #     (same channel_id with different allowlist). Conflicts cause a refusal
@@ -72,7 +80,7 @@ fi
 
 # Collect declared channels into a structured list:
 #   <channel_id> <key> <require_mention>
-declare -a CHANNEL_ROWS
+CHANNEL_ROWS=()
 if [[ -n "${DISCORD_PRIMARY_CHANNEL_ID:-}" ]]; then
     CHANNEL_ROWS+=("$DISCORD_PRIMARY_CHANNEL_ID primary false")
 fi
@@ -93,10 +101,9 @@ if [[ -n "${DISCORD_SOCIAL_CHANNEL_ID:-}" ]]; then
 fi
 
 if [[ ${#CHANNEL_ROWS[@]} -eq 0 ]]; then
-    echo "WARN: no DISCORD_*_CHANNEL_ID env vars set - nothing to populate" >&2
+    echo "WARN: no DISCORD_*_CHANNEL_ID env vars set - only the principal's DMs will be allowlisted" >&2
     echo "  Set DISCORD_PRIMARY_CHANNEL_ID at minimum, plus any other channel" >&2
     echo "  keys you want allowlisted. See chassis.config.yaml.discord_channels." >&2
-    exit 0
 fi
 
 # Ensure parent dir exists for the access file.
@@ -129,7 +136,7 @@ fi
 #   - If present and different and --force, overwrite
 #   - If present and different and no --force, refuse with a clear message
 CURRENT_JSON="$INITIAL_JSON"
-for row in "${CHANNEL_ROWS[@]}"; do
+for row in ${CHANNEL_ROWS[@]+"${CHANNEL_ROWS[@]}"}; do
     # shellcheck disable=SC2206
     parts=($row)
     chan_id="${parts[0]}"
@@ -170,6 +177,22 @@ for row in "${CHANNEL_ROWS[@]}"; do
         }')
 done
 
+# Without these keys the plugin ignores every message, whatever the chassis
+# record says.
+CURRENT_JSON=$(echo "$CURRENT_JSON" | jq --arg uid "$INSTALLER_DISCORD_USER_ID" '
+    .policy //= "allowlist"
+    | .channels //= {}
+    | .dmPolicy //= "allowlist"
+    | .allowFrom = ((.allowFrom // []) + [$uid] | unique)
+    | .pending //= {}
+    | .groups //= {}
+    | reduce (.channels | to_entries[]) as $c (.;
+        .groups[$c.key] = (
+            (.groups[$c.key] // {requireMention: ($c.value.requireMention != false)})
+            | .allowFrom = ((.allowFrom // []) + ($c.value.allow // []) + [$uid] | unique)
+        ))
+')
+
 if [[ "$DRY_RUN" == "true" ]]; then
     echo ""
     echo "--- DRY-RUN: would write to $ACCESS_FILE ---"
@@ -183,4 +206,4 @@ echo "$CURRENT_JSON" | jq . > "$TMP"
 mv "$TMP" "$ACCESS_FILE"
 chmod 600 "$ACCESS_FILE"
 
-echo "✓ wrote $ACCESS_FILE (${#CHANNEL_ROWS[@]} channel entries, principal user_id=$INSTALLER_DISCORD_USER_ID)"
+echo "✓ wrote $ACCESS_FILE (${#CHANNEL_ROWS[@]} channel entries plus plugin dmPolicy/allowFrom/groups, principal user_id=$INSTALLER_DISCORD_USER_ID)"

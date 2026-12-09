@@ -485,9 +485,10 @@ populate_discord_access() {
     # respond in its channels without a manual `/discord:access group add ...`
     # step. Sourced from .env vars (DISCORD_*_CHANNEL_ID + INSTALLER_DISCORD_USER_ID).
     #
-    # No-ops cleanly if either INSTALLER_DISCORD_USER_ID or all the channel
-    # vars are unset (installer's homework not done yet) - the script prints a
-    # warning and returns 0 so bootstrap can continue.
+    # Writes both the chassis record and the keys the Discord plugin reads
+    # (dmPolicy, allowFrom, groups). With no channel vars set it allowlists
+    # only the principal's DMs; with INSTALLER_DISCORD_USER_ID unset it exits
+    # non-zero and bootstrap logs a warning and continues.
     step "8b/14" "Populate Discord channel access (chassis#5 item 1)"
 
     local helper="$CHASSIS_HOME/chassis/scripts/bootstrap-discord-access.sh"
