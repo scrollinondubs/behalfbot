@@ -402,15 +402,24 @@ hydrate_mcp_json() {
 hydrate_claude_md() {
     step "6/15" "Hydrate CLAUDE.md from template"
 
-    log "TODO: sed-based template-substitution from chassis/CLAUDE.md.template"
-    log "  Read INSTALL_PROFILE.md + chassis.config.yaml for {{PLACEHOLDER}} values:"
-    log "    {{INSTANCE_NAME}}, {{INSTALLER_NAME}}, {{INSTALLER_PRIMARY_EMAIL}}"
-    log "    {{MACHINE_DESCRIPTION}}, {{INSTALLER_PRIMARY_FOCUS}}"
-    log "    {{PRIMARY_CHANNEL}}, {{OPS_CHANNEL}}, {{BRIEFINGS_CHANNEL}}"
-    log "    {{SECOND_BRAIN_BACKEND}}, {{INSTALLER_GITHUB_OWNER}}, etc."
-    log "    {{CHASSIS_DIR}}: /app/chassis on a container install, \$CHASSIS_HOME/chassis on a host install"
-    log "  Append per-plugin '## Plugin: <name>' sections from each enabled plugin's CLAUDE-section template"
-    log "  Write hydrated CLAUDE.md at \$CUSTOMER_HOME/CLAUDE.md"
+    # Fills {{PLACEHOLDERS}} from chassis.config.yaml, then .env, then neutral
+    # defaults it names. Never overwrites an existing CLAUDE.md.
+    # Not done here yet: per-plugin '## Plugin: <name>' sections.
+    local hydrator="$CHASSIS_HOME/chassis/scripts/hydrate-claude-md.py"
+    local config_src
+    config_src="$(first_existing "$CUSTOMER_HOME/chassis.config.yaml" "$CHASSIS_HOME/chassis.config.yaml")"
+    local args=(--customer-home "$CUSTOMER_HOME")
+    [[ -n "$config_src" ]] && args+=(--config "$config_src")
+    [[ -f "$CUSTOMER_HOME/.env" ]] && args+=(--env "$CUSTOMER_HOME/.env")
+    [[ "$DRY_RUN" == "true" ]] && args+=(--dry-run)
+    local rc=0
+    python3 "$hydrator" "${args[@]}" 2>&1 | tee -a "$TRANSCRIPT" || rc=$?
+    case "$rc" in
+        0) ;;
+        2) log "  ⚠ CLAUDE.md written with unresolved placeholders - edit it by hand" ;;
+        *) log "  WARN: hydrate-claude-md.py exited $rc - re-run it by hand:"
+           log "    python3 $hydrator ${args[*]}" ;;
+    esac
 }
 
 initialize_heartbeats() {
