@@ -63,6 +63,11 @@ Behalfbot-site (Vercel)
 | `POST /installs/:id/hetzner-server` | admin | Creates the customer's server in their project (see below) and pins it. |
 | `POST /installs/:id/keyform` | admin | `{"user", "items"}` mints the customer's key form link, valid 24h. `user` is the Linux user the bot runs as; `items` come from `KEY_ITEMS` in `src/keyform.ts` (`hetzner_token`, `discord_bot_token`, `github_pat`, `openai_api_key`). Answers `{url, expires_at}`. |
 | `GET`/`POST /k/:id/:token` | the token | The key form itself. Each pasted value is validated, then written to `/home/<user>/<file>` on the pinned box over SSH stdin (Hetzner's goes into the DO). Values never appear in a command, the journal, chat or the reply. |
+| `PUT /installs/:id/box-key` | admin | `{"public_key", "token_sha256"}`, both from `key-intake.py init` on the box (base64 SPKI of an RSA-4096 key, SHA-256 hex of the box's fetch token). The Worker computes and answers the `fp`. Replacing a key voids any open sealed form and stored blobs. |
+| `POST /installs/:id/sealed-form` | admin | `{"items"}` mints the sealed key form link, valid 24h, single use. Any `KEY_ITEMS` item except `hetzner_token`. Needs a box key. Answers `{url, expires_at, box_key_fp}`. |
+| `GET`/`POST /s/:id/:token` | the token | The sealed key form. The browser encrypts each value to the box key (RSA-OAEP, SHA-256); the POST takes `{"sealed": {item: base64 ciphertext}}` and refuses anything that is not exactly one 512-byte ciphertext. |
+| `GET /installs/:id/sealed` | box token | The ciphertext blobs waiting for the box. The box token is checked against the stored hash; admin and site bearers do not work. |
+| `POST /installs/:id/sealed/ack` | box token | `{"ids"}` deletes those blobs. |
 | `POST /installs/:id/server` | admin | `{"server_ip", "host_key_fp"}` pins a box created some other way, such as one the customer built in their own Hetzner account. Answers with `public_key`, the install's key: append it to root's `authorized_keys` on the box so the key form and probes can reach it. Steps: `docs/managed-install-runbook.md`. |
 | `POST /installs/:id/probe` | admin | `{"check": "true" or "uname" or "installer_key_present" or "operator_key"}` runs one fixed command on the pinned box. `operator_key` adds the operator's fixed public key (`OPERATOR_SSH_PUBKEY`) to `authorized_keys` if missing, for hand-run installs. There is no route for arbitrary commands. |
 | `POST /installs/:id/close` | admin | Closes now: what GC does at day 14. |
@@ -75,6 +80,22 @@ Behalfbot-site (Vercel)
 
 All three bearers (site, admin, and the FounderOS driver below) use the same
 constant-time compare, and an unset secret matches nothing.
+
+## Sealed key form (behalfbot#362)
+
+The plaintext key form above sends each value through the Worker to the box
+over SSH, so our code handles the plaintext. The sealed form does not: the
+customer's browser encrypts each value to the box's own public key, the
+Worker stores ciphertext only, and the box pulls it over HTTPS with
+`chassis/scripts/key-intake.py`, decrypts it locally and acks. Nothing
+connects in to the box, so it works after the operator is locked out and on
+laptops behind NAT. Order of steps: `docs/managed-install-runbook.md`
+section 7. Design notes and known limits: `src/sealed.ts`.
+
+During the rollout the plaintext form stays the default. Set the Worker var
+`KEYFORM_PLAINTEXT=off` to stop it taking box keys. The Hetzner token stays on
+the plaintext form either way: it is the Worker's own credential for creating
+the box, never a box secret.
 
 ## Behaviour
 
