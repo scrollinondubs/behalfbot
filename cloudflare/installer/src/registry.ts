@@ -8,6 +8,10 @@ import type { SqlLike } from './types.ts'
 import type { CreatePayload } from './payload.ts'
 import type { FollowupRow, FollowupState, InstallListing } from './schema.ts'
 
+// A hand-run install takes about an hour, so a booking holds the whole hour:
+// two installs conflict when their starts are less than this far apart.
+export const INSTALL_SLOT_SECONDS = 60 * 60
+
 export interface FollowupListing extends FollowupRow {
   customer_name: string | null
   install_status: string | null
@@ -96,8 +100,9 @@ export class RegistryCore {
   claimSlot(installId: string, scheduledAt: number): { ok: true; previous: number | null } | { ok: false } {
     const held = this.sql
       .exec(
-        "SELECT 1 AS x FROM install_index WHERE scheduled_at = ? AND install_id != ? AND open = 1 AND status NOT IN ('done', 'failed') LIMIT 1",
-        scheduledAt,
+        "SELECT 1 AS x FROM install_index WHERE scheduled_at > ? AND scheduled_at < ? AND install_id != ? AND open = 1 AND status NOT IN ('done', 'failed') LIMIT 1",
+        scheduledAt - INSTALL_SLOT_SECONDS,
+        scheduledAt + INSTALL_SLOT_SECONDS,
         installId,
       )
       .toArray()
