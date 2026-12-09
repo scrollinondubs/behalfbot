@@ -34,6 +34,7 @@ import { cloudInitWithHostKey, HetznerClient, IMAGE, serverName } from './hetzne
 import { fingerprintOf, generateEd25519, generateInstallKey, keyComment } from './sshkey.ts'
 import { assertPinned, SshTransport, type RunOpts, type RunResult } from './transport.ts'
 import type { CreatePayload } from './payload.ts'
+import { KEY_ITEMS, KEYFORM_TTL_S, renderKeyForm, writeEnvCommand, type KeyFormState } from './keyform.ts'
 import type { FollowupCreate, FollowupPatch } from './followups.ts'
 import type { FetchLike, InstallerSecrets, InstallerVars, KvLike, Reply, SqlLike } from './types.ts'
 
@@ -65,6 +66,7 @@ const K = {
   inviteWanted: 'invite_wanted',
   inviteFailLogged: 'invite_fail_logged',
   customerAccessFailLogged: 'customer_access_fail_logged',
+  keyForm: 'key_form',
 } as const
 
 // Posted once at the slot of an admin install, which a person runs live.
@@ -509,6 +511,72 @@ export class InstallCore {
     // ones setHomework would add it back as a new row.
     if (this.homework().some((h) => h.item === 'hetzner_token')) await this.setHomework('hetzner_token', 'green')
     return { status: 200, body: { install_id: r.install_id, saved: true } }
+  }
+
+  // ---- key form (src/keyform.ts) ----------------------------------------
+
+  async keyFormCreate(user: string, items: string[]): Promise<Reply> {
+    const r = this.row()
+    if (!r) return { status: 404, body: { error: 'not_found' } }
+    if (r.status === 'closed') return { status: 409, body: { error: 'install is closed' } }
+    const bytes = crypto.getRandomValues(new Uint8Array(24))
+    let bin = ''
+    for (const b of bytes) bin += String.fromCharCode(b)
+    const token = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const st: KeyFormState = { token, user, items, saved: [], expires_at: Math.floor(this.d.now() / 1000) + KEYFORM_TTL_S }
+    await this.d.kv.put(K.keyForm, st)
+    await this.appendJournal('note', `key form link minted for ${items.join(', ')} (user ${user})`, { stepName: 'secrets' })
+    const origin = (await this.d.kv.get<string>(K.origin)) ?? ''
+    return { status: 200, body: { install_id: r.install_id, url: `${origin}/k/${r.install_id}/${token}`, expires_at: st.expires_at } }
+  }
+
+  private async keyFormState(token: string): Promise<KeyFormState | null> {
+    const st = await this.d.kv.get<KeyFormState>(K.keyForm)
+    if (!st || typeof token !== 'string' || token.length !== st.token.length) return null
+    let diff = 0
+    for (let i = 0; i < token.length; i++) diff |= token.charCodeAt(i) ^ st.token.charCodeAt(i)
+    if (diff !== 0 || Math.floor(this.d.now() / 1000) > st.expires_at) return null
+    return st
+  }
+
+  async keyFormPage(token: string): Promise<Reply> {
+    const r = this.row()
+    const st = await this.keyFormState(token)
+    if (!r || !st || r.status === 'closed') return { status: 404, body: { html: 'This link has expired or is not valid. Ask Jax in your install channel for a new one.' } }
+    return { status: 200, body: { html: renderKeyForm(r.customer_name ?? "your", st) } }
+  }
+
+  async keyFormSubmit(token: string, values: Record<string, string>): Promise<Reply> {
+    const r = this.row()
+    const st = await this.keyFormState(token)
+    if (!r || !st || r.status === 'closed') return { status: 404, body: { html: 'This link has expired or is not valid. Ask Jax in your install channel for a new one.' } }
+    const notes: Record<string, string> = {}
+    for (const id of st.items) {
+      const v = (values[id] ?? '').trim()
+      if (!v) continue
+      const it = KEY_ITEMS[id]
+      if (!it.re.test(v)) {
+        notes[id] = "That doesn't look like the right kind of key. Check you copied all of it and try again."
+        continue
+      }
+      try {
+        if (it.env === 'hetzner') {
+          const res = await this.setHetznerToken(v)
+          if (res.status !== 200) throw new Error(String((res.body as { error?: string }).error ?? res.status))
+        } else {
+          if (!r.server_ip) throw new Error('your server is not up yet')
+          const res = await this.exec(0, `keyform:${id}`, 1, writeEnvCommand(st.user, it), { stdin: new TextEncoder().encode(v) })
+          if (res.code !== 0) throw new Error(`exit ${res.code}`)
+        }
+        if (!st.saved.includes(id)) st.saved.push(id)
+        await this.appendJournal('note', `key form: ${id} saved (value never logged)`, { stepName: 'secrets' })
+      } catch (e) {
+        notes[id] = 'Saving this one failed on our side. Jax has been told; try again in a minute.'
+        await this.appendJournal('note', `key form: ${id} failed: ${errText(e)}`, { stepName: 'secrets' })
+      }
+    }
+    await this.d.kv.put(K.keyForm, st)
+    return { status: 200, body: { html: renderKeyForm(r.customer_name ?? "your", st, notes) } }
   }
 
   // Creates the customer's server in their own Hetzner project. Our
