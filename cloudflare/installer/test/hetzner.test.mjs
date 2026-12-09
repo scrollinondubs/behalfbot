@@ -8,12 +8,15 @@ const admin = { token: ENV.INSTALLER_ADMIN_SECRET }
 const HZ_TOKEN = 'hz' + 'Q7'.repeat(31)
 
 // Fake Hetzner API: records nothing itself (the shared fetch log does).
-function hetznerOk({ failServer = false } = {}) {
+function hetznerOk({ failServer = false, outOfStock = [] } = {}) {
   return (method, path, body) => {
     if (method === 'POST' && path === '/v1/ssh_keys') return Response.json({ ssh_key: { id: 7001, name: body.name } }, { status: 201 })
     if (method === 'DELETE' && path === '/v1/ssh_keys/7001') return new Response(null, { status: 204 })
     if (method === 'POST' && path === '/v1/servers') {
       if (failServer) return Response.json({ error: { code: 'resource_limit_exceeded', message: 'nope' } }, { status: 403 })
+      if (outOfStock.includes(`${body.server_type}@${body.location}`)) {
+        return Response.json({ error: { code: 'resource_unavailable', message: 'server type unavailable at location' } }, { status: 412 })
+      }
       return Response.json(
         { server: { id: 9001, name: body.name, public_net: { ipv4: { ip: '198.51.100.7' } } }, action: { id: 1 }, root_password: null },
         { status: 201 },
@@ -143,4 +146,24 @@ test('probe runs only fixed checks on the pinned box; close by admin never calls
   assert.equal(hz(w).length, before, 'close makes no Hetzner call')
   assert.equal(await w.stores.get(id).get('hetzner_token'), undefined)
   assert.equal((await w.request('POST', `/installs/${id}/close`, admin)).status, 409)
+})
+
+test('create server: out of stock falls back to the next location, then cx43, and journals what it got', async () => {
+  const w = makeWorld()
+  w.discord.state.hetzner = hetznerOk({ outOfStock: ['cx33@nbg1', 'cx33@fsn1', 'cx33@hel1'] })
+  const { body, core } = await withToken(w)
+  const res = await w.request('POST', `/installs/${body.install_id}/hetzner-server`, admin)
+  assert.equal(res.status, 201)
+  const tried = hz(w).filter((c) => c.path === '/v1/servers').map((c) => { const b = JSON.parse(c.body); return `${b.server_type}@${b.location}` })
+  assert.deepEqual(tried, ['cx33@nbg1', 'cx33@fsn1', 'cx33@hel1', 'cx43@nbg1'])
+  assert.ok(JSON.stringify(core.journalView().body).includes('cx43 nbg1'))
+})
+
+test('create server: a non-stock error is not retried elsewhere', async () => {
+  const w = makeWorld()
+  w.discord.state.hetzner = hetznerOk({ failServer: true })
+  const { body } = await withToken(w)
+  const res = await w.request('POST', `/installs/${body.install_id}/hetzner-server`, admin)
+  assert.equal(res.status, 502)
+  assert.equal(hz(w).filter((c) => c.path === '/v1/servers').length, 1)
 })
