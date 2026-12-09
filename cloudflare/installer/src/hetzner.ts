@@ -11,6 +11,26 @@ export const SERVER_TYPE = 'cx33'
 export const LOCATION = 'nbg1'
 export const IMAGE = 'ubuntu-24.04'
 
+// Tried in order when Hetzner is out of stock. CX33 stock differs per
+// location, so try the other EU locations before a bigger type. CX43 is the
+// next shared-x86 size up and still far cheaper than the CPX line. No ARM
+// (CAX): the chassis image needs x86 Chrome.
+export const SERVER_CANDIDATES: ReadonlyArray<{ type: string; location: string }> = [
+  { type: 'cx33', location: 'nbg1' },
+  { type: 'cx33', location: 'fsn1' },
+  { type: 'cx33', location: 'hel1' },
+  { type: 'cx43', location: 'nbg1' },
+  { type: 'cx43', location: 'fsn1' },
+  { type: 'cx43', location: 'hel1' },
+]
+
+// Hetzner answers an out-of-stock create with resource_unavailable or a
+// placement error. Anything else (bad token, quota, invalid input) is not
+// retried at another location.
+export function isStockError(e: unknown): boolean {
+  return e instanceof HetznerError && /resource_unavailable|placement_error|unavailable/i.test(e.message)
+}
+
 export class HetznerError extends Error {
   readonly status: number
   constructor(status: number, method: string, path: string, detail: string) {
@@ -23,6 +43,8 @@ export interface CreatedServer {
   id: number
   ipv4: string
   name: string
+  type: string
+  location: string
 }
 
 export class HetznerClient {
@@ -66,10 +88,27 @@ export class HetznerClient {
   }
 
   async createServer(o: { name: string; sshKeyId: number; userData: string; labels: Record<string, string> }): Promise<CreatedServer> {
+    let last: unknown
+    for (const c of SERVER_CANDIDATES) {
+      try {
+        return await this.createServerAt(o, c.type, c.location)
+      } catch (e) {
+        if (!isStockError(e)) throw e
+        last = e
+      }
+    }
+    throw last
+  }
+
+  private async createServerAt(
+    o: { name: string; sshKeyId: number; userData: string; labels: Record<string, string> },
+    type: string,
+    location: string,
+  ): Promise<CreatedServer> {
     const r = (await this.req('POST', '/servers', {
       name: o.name,
-      server_type: SERVER_TYPE,
-      location: LOCATION,
+      server_type: type,
+      location,
       image: IMAGE,
       ssh_keys: [o.sshKeyId],
       user_data: o.userData,
@@ -79,7 +118,7 @@ export class HetznerClient {
     })) as { server: { id: number; name: string; public_net: { ipv4: { ip: string } | null } } }
     const ip = r.server.public_net.ipv4?.ip
     if (!ip) throw new Error(`hetzner created server ${r.server.id} without an IPv4 address`)
-    return { id: r.server.id, ipv4: ip, name: r.server.name }
+    return { id: r.server.id, ipv4: ip, name: r.server.name, type, location }
   }
 }
 

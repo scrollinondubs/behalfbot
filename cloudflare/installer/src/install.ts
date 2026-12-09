@@ -30,7 +30,7 @@ import {
   type InstallStatus,
   type JournalKind,
 } from './schema.ts'
-import { cloudInitWithHostKey, HetznerClient, IMAGE, LOCATION, SERVER_TYPE, serverName } from './hetzner.ts'
+import { cloudInitWithHostKey, HetznerClient, IMAGE, serverName } from './hetzner.ts'
 import { fingerprintOf, generateEd25519, generateInstallKey, keyComment } from './sshkey.ts'
 import { assertPinned, SshTransport, type RunOpts, type RunResult } from './transport.ts'
 import type { CreatePayload } from './payload.ts'
@@ -549,7 +549,7 @@ export class InstallCore {
     await this.d.kv.put(K.hetznerServerId, server.id)
     await this.appendJournal(
       'note',
-      `server ${server.id} (${server.name}) created: ${SERVER_TYPE} ${LOCATION} ${IMAGE}, ${server.ipv4}. Host key ${hostFp} pinned from the host key we put in cloud-init (no trust on first use).`,
+      `server ${server.id} (${server.name}) created: ${server.type} ${server.location} ${IMAGE}, ${server.ipv4}. Host key ${hostFp} pinned from the host key we put in cloud-init (no trust on first use).`,
       jo,
     )
     try {
