@@ -47,6 +47,7 @@ import { bearerMatches } from './auth.ts'
 import { INSTALL_ID_RE } from './ids.ts'
 import { parseCreate, parsePatch, type CreatePayload } from './payload.ts'
 import { PROBES, type Probe } from './install.ts'
+import { KEY_ITEMS, parseKeyFormCreate } from './keyform.ts'
 import { INSTALL_STATUSES, type FollowupState, type InstallListing, type InstallStatus } from './schema.ts'
 import type { InstallerSecrets, Reply } from './types.ts'
 import { FOLLOWUP_ID_RE, parseFollowupCreate, parseFollowupPatch, parseFollowupQuery, type FollowupCreate, type FollowupPatch } from './followups.ts'
@@ -68,6 +69,9 @@ export interface InstallApi {
   createFollowup(f: FollowupCreate): Promise<Reply>
   patchFollowup(id: number, p: FollowupPatch): Promise<Reply>
   provisionAgentRepo(): Promise<Reply>
+  keyFormCreate(user: string, items: string[]): Promise<Reply>
+  keyFormPage(token: string): Promise<Reply>
+  keyFormSubmit(token: string, values: Record<string, string>): Promise<Reply>
 }
 
 export interface AutopilotApi {
@@ -144,6 +148,26 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
     return autopilotRoute(req, url, deps, admin, () => bearerMatches(auth, deps.env.AUTOPILOT_DRIVER_SECRET))
   }
 
+  // The customer's key form. No bearer: the unguessable token in the path is
+  // the credential, checked inside the install DO.
+  const kf = /^\/k\/([^/]+)\/([A-Za-z0-9_-]{16,64})$/.exec(url.pathname)
+  if (kf) {
+    const [, kid, ktoken] = kf
+    const page = (r: Reply) =>
+      new Response(String((r.body as { html?: string }).html ?? ''), {
+        status: r.status,
+        headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY' },
+      })
+    if (!INSTALL_ID_RE.test(kid) || !(await deps.exists(kid))) return page({ status: 404, body: { html: 'Not found.' } })
+    if (req.method === 'GET') return page(await deps.install(kid).keyFormPage(ktoken))
+    if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405)
+    const text = await req.text()
+    if (text.length > MAX_BODY) return json({ error: 'body too large' }, 413)
+    const values: Record<string, string> = {}
+    for (const [k, v] of new URLSearchParams(text)) if (k in KEY_ITEMS) values[k] = v
+    return page(await deps.install(kid).keyFormSubmit(ktoken, values))
+  }
+
   if (url.pathname === '/followups') {
     if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405)
     if (!(await admin())) return json({ error: 'unauthorized' }, 401)
@@ -155,7 +179,7 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
   const f = /^\/installs\/([^/]+)\/followups(?:\/([^/]+))?$/.exec(url.pathname)
   if (f) return followupRoute(req, f[1], f[2], deps, admin)
 
-  const m = /^\/installs\/([^/]+)(\/journal|\/homework|\/server|\/finish|\/hetzner-token|\/hetzner-server|\/probe|\/close|\/agent-repo)?$/.exec(url.pathname)
+  const m = /^\/installs\/([^/]+)(\/journal|\/homework|\/server|\/finish|\/hetzner-token|\/hetzner-server|\/probe|\/close|\/agent-repo|\/keyform)?$/.exec(url.pathname)
   if (!m) return json({ error: 'not_found' }, 404)
   const [, id, sub] = m
 
@@ -163,7 +187,7 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
   const needsSite = route === 'PATCH '
   const needsAdmin = route === 'GET /journal' || route === 'POST /homework' || route === 'POST /server' || route === 'POST /finish' ||
     route === 'PUT /hetzner-token' || route === 'POST /hetzner-server' || route === 'POST /probe' || route === 'POST /close' ||
-    route === 'POST /agent-repo'
+    route === 'POST /agent-repo' || route === 'POST /keyform'
   if (!needsSite && !needsAdmin) return json({ error: 'not_found' }, 404)
   if (!(await (needsSite ? site() : admin()))) return json({ error: 'unauthorized' }, 401)
   if (!INSTALL_ID_RE.test(id) || !(await deps.exists(id))) return json({ error: 'not_found' }, 404)
@@ -213,6 +237,10 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
       return json({ error: 'want {item, state: pending|green}' }, 400)
     }
     r = await inst.setHomework(body.item, body.state)
+  } else if (route === 'POST /keyform') {
+    const p = parseKeyFormCreate(body)
+    if (!p.ok) return json({ error: p.error }, 400)
+    r = await inst.keyFormCreate(p.user, p.items)
   } else if (route === 'PUT /hetzner-token') {
     if (typeof body.token !== 'string') return json({ error: 'want {token}' }, 400)
     r = await inst.setHetznerToken(body.token.trim())

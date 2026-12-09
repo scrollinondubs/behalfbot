@@ -122,6 +122,15 @@ export class InstallDO extends DurableObject<Env> implements InstallApi {
   finishByAdmin(status: 'done' | 'failed'): Promise<Reply> {
     return this.core.finishByAdmin(status)
   }
+  keyFormCreate(user: string, items: string[]): Promise<Reply> {
+    return this.core.keyFormCreate(user, items)
+  }
+  keyFormPage(token: string): Promise<Reply> {
+    return this.core.keyFormPage(token)
+  }
+  keyFormSubmit(token: string, values: Record<string, string>): Promise<Reply> {
+    return this.core.keyFormSubmit(token, values)
+  }
   setHetznerToken(token: string): Promise<Reply> {
     return this.core.setHetznerToken(token)
   }
