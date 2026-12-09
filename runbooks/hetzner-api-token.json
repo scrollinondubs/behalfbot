@@ -1,0 +1,20 @@
+{
+  "id": "hetzner-api-token",
+  "task": "Hetzner Cloud console (the customer's own account): create one Read & Write API token in the project the agent's server will live in, and hand it straight to the installer without it ever being shown in chat",
+  "allow": ["console.hetzner.cloud", "console.hetzner.com"],
+  "start_url": "https://console.hetzner.cloud/projects",
+  "steps": [
+    { "id": "signin", "human": "Sign in to your Hetzner account in this tab (accounts.hetzner.com, plus 2FA if you have it). Press Done when you see your projects." },
+    { "id": "project", "human": "Open the project for your agent's server (create one called 'behalfbot' if you have none). Press Done when you are inside it." },
+    { "id": "inspect", "do": "Security > API tokens: report the existing token names only, and the project name. Change nothing." },
+    { "id": "create", "do": "Generate API token. Description: the name Jax gives in the chat. Permissions: Read & Write. Do not submit until the description and permission are set." },
+    { "id": "save-token", "do": "On the dialog that shows the new token, save the token value with save_secret under the item name Jax gives in the chat. Never print it, never copy it into the chat. Then close the dialog." },
+    { "id": "verify", "do": "Report that the token appears in the API tokens list with the right description. Do not delete or edit any other token." }
+  ],
+  "accept": "One new Read & Write token in the customer's chosen project, named for the agent, captured by save_secret. No server, billing, member or other token change.",
+  "notes": [
+    "Sign-in runs on accounts.hetzner.com, which is deliberately off the allow list, so the extension lets go of the tab while the person signs in.",
+    "Never touch billing, servers, members or existing tokens. Creating the server is the installer's job, through the token.",
+    "Hetzner shows the token once. If save_secret fails, stop and tell Jax; the customer deletes that token and the step is redone."
+  ]
+}
