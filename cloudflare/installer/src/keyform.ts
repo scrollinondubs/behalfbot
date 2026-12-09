@@ -39,6 +39,20 @@ export const KEY_ITEMS: Record<string, KeyItem> = {
     file: '.behalfbot/.env',
     re: /^(ghp_[A-Za-z0-9]{30,60}|github_pat_[A-Za-z0-9_]{40,120})$/,
   },
+  briefings_webhook: {
+    label: 'Discord webhook for your briefings channel',
+    help: 'In your private server: create a channel called briefings > Edit Channel > Integrations > Webhooks > New Webhook > Copy Webhook URL.',
+    env: 'BRIEFINGS_WEBHOOK_URL',
+    file: '.behalfbot/.env',
+    re: /^https:\/\/(discord\.com|discordapp\.com)\/api\/webhooks\/\d{17,20}\/[A-Za-z0-9_-]{50,100}$/,
+  },
+  ops_webhook: {
+    label: 'Discord webhook for your ops channel',
+    help: 'Same again for a channel called ops, where your bot reports its own health: Edit Channel > Integrations > Webhooks > New Webhook > Copy Webhook URL.',
+    env: 'OPS_WEBHOOK_URL',
+    file: '.behalfbot/.env',
+    re: /^https:\/\/(discord\.com|discordapp\.com)\/api\/webhooks\/\d{17,20}\/[A-Za-z0-9_-]{50,100}$/,
+  },
   openai_api_key: {
     label: 'OpenAI API key (optional)',
     help: 'platform.openai.com > API keys > Create new secret key.',
