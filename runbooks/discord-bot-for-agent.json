@@ -1,0 +1,22 @@
+{
+  "id": "discord-bot-for-agent",
+  "task": "Discord Developer Portal (the customer's own Discord account): create a bot for their agent, turn on Message Content Intent, capture its token without it ever being shown in chat, and add the bot to the customer's own private server",
+  "allow": ["discord.com"],
+  "start_url": "https://discord.com/developers/applications",
+  "steps": [
+    { "id": "signin", "human": "Sign in to Discord in this tab if asked. Press Done when you see Applications." },
+    { "id": "server", "human": "If you don't have a private Discord server for you and your bot yet: in the Discord app, click + (Add a Server) > Create My Own > For me and my friends, name it after your bot. Press Done when it exists." },
+    { "id": "create-app", "do": "New Application. Name: the bot name Jax gives in the chat. Tick the terms box only as a human step. Create." },
+    { "id": "intents", "do": "Bot tab: turn ON Message Content Intent (and Server Members Intent). Save Changes." },
+    { "id": "token", "human": "Bot tab: click Reset Token, confirm, and complete 2FA if asked. Leave the new token showing and press Done. Don't copy it anywhere." },
+    { "id": "save-token", "do": "Save the token value with save_secret under the item name Jax gives in the chat. Never print it, never copy it into the chat." },
+    { "id": "invite", "do": "OAuth2 > URL Generator: scope bot; permissions View Channels, Send Messages, Read Message History, Attach Files, Add Reactions, Embed Links. Open the generated URL in this tab." },
+    { "id": "authorize", "human": "Pick your private server from the list and click Authorize. Press Done." }
+  ],
+  "accept": "One application named for the agent with Message Content Intent on, its bot token captured by save_secret, and the bot a member of the customer's own private server. No other application, server or setting changed.",
+  "notes": [
+    "The customer's own server, never the operator's: the agent must not see a community it does not belong to.",
+    "Reset Token invalidates any earlier token, so do it once. If save_secret fails, stop and tell Jax; the customer resets again with Jax watching.",
+    "Terms, 2FA and the Authorize click are human steps."
+  ]
+}
