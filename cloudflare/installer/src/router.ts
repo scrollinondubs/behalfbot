@@ -13,6 +13,16 @@
 //   POST  /installs/:id/probe           admin bearer  {check: true|uname|installer_key_present}
 //   POST  /installs/:id/close           admin bearer  close now (what GC does at day 14)
 //   POST  /installs/:id/agent-repo      admin bearer  the agent's own private repo (provision-agent-repo.sh)
+//   POST  /installs/:id/keyform         admin bearer  {user, items} plaintext key form link (keyform.ts)
+//   GET/POST /k/:id/:token              the token     plaintext key form
+//
+// Sealed key form (sealed.ts, behalfbot#362). The box token is made on the
+// box by key-intake.py; the Worker holds only its SHA-256.
+//   PUT   /installs/:id/box-key         admin bearer  {public_key, token_sha256} from key-intake.py init
+//   POST  /installs/:id/sealed-form     admin bearer  {items} -> {url, expires_at, box_key_fp}
+//   GET/POST /s/:id/:token              the token     the page; POST {sealed: {item: ciphertext}}, single use
+//   GET   /installs/:id/sealed          box token     ciphertext blobs waiting for the box
+//   POST  /installs/:id/sealed/ack      box token     {ids} deletes those blobs
 //
 // Operator follow-ups (followups.ts). Operator-only, so admin bearer only:
 // the site bearer belongs to the customer-facing site.
@@ -48,6 +58,7 @@ import { INSTALL_ID_RE } from './ids.ts'
 import { parseCreate, parsePatch, type CreatePayload } from './payload.ts'
 import { PROBES, type Probe } from './install.ts'
 import { KEY_ITEMS, parseKeyFormCreate } from './keyform.ts'
+import { parseBoxKey, parseSealedFormCreate, parseSealedSubmit, sealedCsp, SEALED_ITEMS } from './sealed.ts'
 import { INSTALL_STATUSES, type FollowupState, type InstallListing, type InstallStatus } from './schema.ts'
 import type { InstallerSecrets, Reply } from './types.ts'
 import { FOLLOWUP_ID_RE, parseFollowupCreate, parseFollowupPatch, parseFollowupQuery, type FollowupCreate, type FollowupPatch } from './followups.ts'
@@ -72,6 +83,12 @@ export interface InstallApi {
   keyFormCreate(user: string, items: string[]): Promise<Reply>
   keyFormPage(token: string): Promise<Reply>
   keyFormSubmit(token: string, values: Record<string, string>): Promise<Reply>
+  boxKeyPut(k: { spki_b64: string; fp: string; token_sha256: string }): Promise<Reply>
+  sealedFormCreate(items: string[]): Promise<Reply>
+  sealedFormPage(token: string, nonce: string): Promise<Reply>
+  sealedFormSubmit(token: string, sealed: Record<string, string>): Promise<Reply>
+  sealedFetch(presented: string): Promise<Reply>
+  sealedAck(presented: string, ids: string[]): Promise<Reply>
 }
 
 export interface AutopilotApi {
@@ -168,6 +185,65 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
     return page(await deps.install(kid).keyFormSubmit(ktoken, values))
   }
 
+  // The sealed key form. Like /k/, the token in the path is the credential.
+  // A separate path, so a sealed token can never reach the plaintext submit.
+  const sf = /^\/s\/([^/]+)\/([A-Za-z0-9_-]{16,64})$/.exec(url.pathname)
+  if (sf) {
+    const [, sid, stoken] = sf
+    if (!INSTALL_ID_RE.test(sid) || !(await deps.exists(sid))) return json({ error: 'not_found' }, 404)
+    if (req.method === 'GET') {
+      const nonce = crypto.randomUUID().replace(/-/g, '')
+      const r = await deps.install(sid).sealedFormPage(stoken, nonce)
+      return new Response(String((r.body as { html?: string }).html ?? ''), {
+        status: r.status,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-frame-options': 'DENY',
+          'content-security-policy': sealedCsp(nonce),
+        },
+      })
+    }
+    if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405)
+    let raw: unknown
+    try {
+      raw = await readJson(req)
+    } catch {
+      return json({ error: 'invalid JSON body' }, 400)
+    }
+    const p = parseSealedSubmit(raw, SEALED_ITEMS)
+    if (!p.ok) return json({ error: p.error }, 400)
+    const r = await deps.install(sid).sealedFormSubmit(stoken, p.sealed)
+    return json(r.body, r.status)
+  }
+
+  // The box's own routes: its token is checked inside the install DO, which
+  // holds the hash. Neither the site nor the admin bearer works here.
+  const bx = /^\/installs\/([^/]+)\/sealed(\/ack)?$/.exec(url.pathname)
+  if (bx) {
+    const [, bid, ack] = bx
+    if (!((!ack && req.method === 'GET') || (ack && req.method === 'POST'))) return json({ error: 'not_found' }, 404)
+    const presented = /^Bearer (.+)$/.exec(auth ?? '')?.[1] ?? ''
+    if (!presented || !INSTALL_ID_RE.test(bid) || !(await deps.exists(bid))) return json({ error: 'unauthorized' }, 401)
+    if (!ack) {
+      const r = await deps.install(bid).sealedFetch(presented)
+      return json(r.body, r.status)
+    }
+    let raw: unknown
+    try {
+      raw = await readJson(req)
+    } catch {
+      return json({ error: 'invalid JSON body' }, 400)
+    }
+    const ids = (raw as { ids?: unknown } | null)?.ids
+    if (!Array.isArray(ids) || ids.length > 32 || !ids.every((i) => typeof i === 'string' && /^sb_[A-Za-z0-9_-]{1,32}$/.test(i))) {
+      return json({ error: 'want {ids: [...]}' }, 400)
+    }
+    const r = await deps.install(bid).sealedAck(presented, ids as string[])
+    return json(r.body, r.status)
+  }
+
   if (url.pathname === '/followups') {
     if (req.method !== 'GET') return json({ error: 'method_not_allowed' }, 405)
     if (!(await admin())) return json({ error: 'unauthorized' }, 401)
@@ -179,7 +255,7 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
   const f = /^\/installs\/([^/]+)\/followups(?:\/([^/]+))?$/.exec(url.pathname)
   if (f) return followupRoute(req, f[1], f[2], deps, admin)
 
-  const m = /^\/installs\/([^/]+)(\/journal|\/homework|\/server|\/finish|\/hetzner-token|\/hetzner-server|\/probe|\/close|\/agent-repo|\/keyform)?$/.exec(url.pathname)
+  const m = /^\/installs\/([^/]+)(\/journal|\/homework|\/server|\/finish|\/hetzner-token|\/hetzner-server|\/probe|\/close|\/agent-repo|\/keyform|\/box-key|\/sealed-form)?$/.exec(url.pathname)
   if (!m) return json({ error: 'not_found' }, 404)
   const [, id, sub] = m
 
@@ -187,7 +263,7 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
   const needsSite = route === 'PATCH '
   const needsAdmin = route === 'GET /journal' || route === 'POST /homework' || route === 'POST /server' || route === 'POST /finish' ||
     route === 'PUT /hetzner-token' || route === 'POST /hetzner-server' || route === 'POST /probe' || route === 'POST /close' ||
-    route === 'POST /agent-repo' || route === 'POST /keyform'
+    route === 'POST /agent-repo' || route === 'POST /keyform' || route === 'PUT /box-key' || route === 'POST /sealed-form'
   if (!needsSite && !needsAdmin) return json({ error: 'not_found' }, 404)
   if (!(await (needsSite ? site() : admin()))) return json({ error: 'unauthorized' }, 401)
   if (!INSTALL_ID_RE.test(id) || !(await deps.exists(id))) return json({ error: 'not_found' }, 404)
@@ -241,6 +317,14 @@ export async function handle(req: Request, deps: RouterDeps): Promise<Response> 
     const p = parseKeyFormCreate(body)
     if (!p.ok) return json({ error: p.error }, 400)
     r = await inst.keyFormCreate(p.user, p.items)
+  } else if (route === 'PUT /box-key') {
+    const p = await parseBoxKey(body)
+    if (!p.ok) return json({ error: p.error }, 400)
+    r = await inst.boxKeyPut(p)
+  } else if (route === 'POST /sealed-form') {
+    const p = parseSealedFormCreate(body)
+    if (!p.ok) return json({ error: p.error }, 400)
+    r = await inst.sealedFormCreate(p.items)
   } else if (route === 'PUT /hetzner-token') {
     if (typeof body.token !== 'string') return json({ error: 'want {token}' }, 400)
     r = await inst.setHetznerToken(body.token.trim())

@@ -131,6 +131,24 @@ export class InstallDO extends DurableObject<Env> implements InstallApi {
   keyFormSubmit(token: string, values: Record<string, string>): Promise<Reply> {
     return this.core.keyFormSubmit(token, values)
   }
+  boxKeyPut(k: { spki_b64: string; fp: string; token_sha256: string }): Promise<Reply> {
+    return this.core.boxKeyPut(k)
+  }
+  sealedFormCreate(items: string[]): Promise<Reply> {
+    return this.core.sealedFormCreate(items)
+  }
+  sealedFormPage(token: string, nonce: string): Promise<Reply> {
+    return this.core.sealedFormPage(token, nonce)
+  }
+  sealedFormSubmit(token: string, sealed: Record<string, string>): Promise<Reply> {
+    return this.core.sealedFormSubmit(token, sealed)
+  }
+  sealedFetch(presented: string): Promise<Reply> {
+    return this.core.sealedFetch(presented)
+  }
+  sealedAck(presented: string, ids: string[]): Promise<Reply> {
+    return this.core.sealedAck(presented, ids)
+  }
   setHetznerToken(token: string): Promise<Reply> {
     return this.core.setHetznerToken(token)
   }

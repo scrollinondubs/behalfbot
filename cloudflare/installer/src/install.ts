@@ -35,6 +35,7 @@ import { fingerprintOf, generateEd25519, generateInstallKey, keyComment } from '
 import { assertPinned, SshTransport, type RunOpts, type RunResult } from './transport.ts'
 import type { CreatePayload } from './payload.ts'
 import { KEY_ITEMS, KEYFORM_TTL_S, renderKeyForm, writeEnvCommand, type KeyFormState } from './keyform.ts'
+import { renderSealedForm, sha256Hex, SEALED_TTL_S, type BoxKey, type SealedBlob, type SealedFormState } from './sealed.ts'
 import type { FollowupCreate, FollowupPatch } from './followups.ts'
 import type { FetchLike, InstallerSecrets, InstallerVars, KvLike, Reply, SqlLike } from './types.ts'
 
@@ -67,6 +68,11 @@ const K = {
   inviteFailLogged: 'invite_fail_logged',
   customerAccessFailLogged: 'customer_access_fail_logged',
   keyForm: 'key_form',
+  // Sealed key form (sealed.ts): the box's public key and fetch token hash,
+  // the open form, and the ciphertext blobs waiting for the box.
+  boxKey: 'box_key',
+  sealedForm: 'sealed_form',
+  sealedBlobs: 'sealed_blobs',
 } as const
 
 // Posted once at the slot of an admin install, which a person runs live.
@@ -519,10 +525,10 @@ export class InstallCore {
     const r = this.row()
     if (!r) return { status: 404, body: { error: 'not_found' } }
     if (r.status === 'closed') return { status: 409, body: { error: 'install is closed' } }
-    const bytes = crypto.getRandomValues(new Uint8Array(24))
-    let bin = ''
-    for (const b of bytes) bin += String.fromCharCode(b)
-    const token = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    if (this.d.env.KEYFORM_PLAINTEXT === 'off' && items.some((i) => KEY_ITEMS[i].env !== 'hetzner')) {
+      return { status: 409, body: { error: 'the plaintext key form is off for box keys (KEYFORM_PLAINTEXT=off): use POST /installs/:id/sealed-form' } }
+    }
+    const token = randomToken()
     const st: KeyFormState = { token, user, items, saved: [], expires_at: Math.floor(this.d.now() / 1000) + KEYFORM_TTL_S }
     await this.d.kv.put(K.keyForm, st)
     await this.appendJournal('note', `key form link minted for ${items.join(', ')} (user ${user})`, { stepName: 'secrets' })
@@ -577,6 +583,111 @@ export class InstallCore {
     }
     await this.d.kv.put(K.keyForm, st)
     return { status: 200, body: { html: renderKeyForm(r.customer_name ?? "your", st, notes) } }
+  }
+
+  // ---- sealed key form (src/sealed.ts) ------------------------------------
+
+  // Admin-only. The operator copies the public half and the token hash from
+  // `key-intake.py init` on the box; the token itself never leaves the box.
+  // Replacing a key voids any open sealed form and every stored blob, since
+  // both were made for the old key.
+  async boxKeyPut(k: { spki_b64: string; fp: string; token_sha256: string }): Promise<Reply> {
+    const r = this.row()
+    if (!r) return { status: 404, body: { error: 'not_found' } }
+    if (r.status === 'closed') return { status: 409, body: { error: 'install is closed' } }
+    const prev = await this.d.kv.get<BoxKey>(K.boxKey)
+    if (prev && prev.spki_b64 === k.spki_b64 && prev.token_sha256 === k.token_sha256) {
+      return { status: 200, body: { install_id: r.install_id, fp: prev.fp, replaced: false } }
+    }
+    const box: BoxKey = { ...k, registered_at: this.nowS() }
+    await this.d.kv.put(K.boxKey, box)
+    if (prev) {
+      await this.d.kv.delete(K.sealedForm)
+      await this.d.kv.delete(K.sealedBlobs)
+    }
+    await this.appendJournal('note', `box key ${prev ? `replaced (was ${prev.fp}; open sealed form and stored blobs voided)` : 'registered'}: ${k.fp}`, { stepName: 'secrets' })
+    return { status: 200, body: { install_id: r.install_id, fp: k.fp, replaced: !!prev } }
+  }
+
+  async sealedFormCreate(items: string[]): Promise<Reply> {
+    const r = this.row()
+    if (!r) return { status: 404, body: { error: 'not_found' } }
+    if (r.status === 'closed') return { status: 409, body: { error: 'install is closed' } }
+    const box = await this.d.kv.get<BoxKey>(K.boxKey)
+    if (!box) return { status: 409, body: { error: 'no box key registered: run key-intake.py init on the box, then PUT /installs/:id/box-key' } }
+    const st: SealedFormState = { token: randomToken(), items, expires_at: this.nowS() + SEALED_TTL_S }
+    await this.d.kv.put(K.sealedForm, st)
+    await this.appendJournal('note', `sealed key form link minted for ${items.join(', ')} (box key ${box.fp})`, { stepName: 'secrets' })
+    const origin = (await this.d.kv.get<string>(K.origin)) ?? ''
+    return { status: 200, body: { install_id: r.install_id, url: `${origin}/s/${r.install_id}/${st.token}`, expires_at: st.expires_at, box_key_fp: box.fp } }
+  }
+
+  private async sealedFormState(token: string): Promise<SealedFormState | null> {
+    const st = await this.d.kv.get<SealedFormState>(K.sealedForm)
+    if (!st || !sameString(token, st.token) || this.nowS() > st.expires_at) return null
+    return st
+  }
+
+  async sealedFormPage(token: string, nonce: string): Promise<Reply> {
+    const r = this.row()
+    const st = await this.sealedFormState(token)
+    const box = await this.d.kv.get<BoxKey>(K.boxKey)
+    if (!r || !st || !box || r.status === 'closed') return { status: 404, body: { html: LINK_GONE } }
+    return { status: 200, body: { html: renderSealedForm(r.customer_name ?? 'your', r.install_id, st, box, nonce) } }
+  }
+
+  // Single use: the first accepted submit consumes the link. Ciphertext only;
+  // a newer blob for an item replaces the older one.
+  async sealedFormSubmit(token: string, sealed: Record<string, string>): Promise<Reply> {
+    const r = this.row()
+    const st = await this.sealedFormState(token)
+    if (!r || !st || r.status === 'closed') return { status: 404, body: { error: 'this link has expired, been used, or is not valid' } }
+    for (const item of Object.keys(sealed)) if (!st.items.includes(item)) return { status: 400, body: { error: `item ${item} is not on this form` } }
+    const now = this.nowS()
+    const kept = (await this.liveBlobs()).filter((b) => !(b.item in sealed))
+    const added: SealedBlob[] = Object.entries(sealed).map(([item, ct]) => ({ id: `sb_${randomToken().slice(0, 16)}`, item, ct, stored_at: now, expires_at: now + SEALED_TTL_S }))
+    await this.d.kv.put(K.sealedBlobs, [...kept, ...added])
+    await this.d.kv.delete(K.sealedForm)
+    await this.appendJournal('note', `sealed key form: stored ciphertext for ${Object.keys(sealed).join(', ')}; link used up`, { stepName: 'secrets' })
+    return { status: 200, body: { stored: Object.keys(sealed) } }
+  }
+
+  private async liveBlobs(): Promise<SealedBlob[]> {
+    const all = (await this.d.kv.get<SealedBlob[]>(K.sealedBlobs)) ?? []
+    const now = this.nowS()
+    const live = all.filter((b) => b.expires_at >= now)
+    if (live.length !== all.length) {
+      await this.d.kv.put(K.sealedBlobs, live)
+      await this.appendJournal('note', `sealed blobs expired unfetched: ${all.filter((b) => b.expires_at < now).map((b) => b.item).join(', ')}`, { stepName: 'secrets' })
+    }
+    return live
+  }
+
+  private async boxTokenOk(presented: string): Promise<boolean> {
+    const box = await this.d.kv.get<BoxKey>(K.boxKey)
+    if (!box || !presented) return false
+    return sameString(await sha256Hex(presented), box.token_sha256)
+  }
+
+  // The box's pull. Answers 401 for a wrong token and for an install with no
+  // box key alike.
+  async sealedFetch(presented: string): Promise<Reply> {
+    const r = this.row()
+    if (!r || !(await this.boxTokenOk(presented))) return { status: 401, body: { error: 'unauthorized' } }
+    if (r.status === 'closed') return { status: 409, body: { error: 'install is closed' } }
+    const blobs = await this.liveBlobs()
+    return { status: 200, body: { install_id: r.install_id, blobs: blobs.map((b) => ({ id: b.id, item: b.item, ct: b.ct })) } }
+  }
+
+  // Deletes on ack, not on fetch, so an intake that dies half way retries.
+  async sealedAck(presented: string, ids: string[]): Promise<Reply> {
+    const r = this.row()
+    if (!r || !(await this.boxTokenOk(presented))) return { status: 401, body: { error: 'unauthorized' } }
+    const all = (await this.d.kv.get<SealedBlob[]>(K.sealedBlobs)) ?? []
+    const gone = all.filter((b) => ids.includes(b.id))
+    await this.d.kv.put(K.sealedBlobs, all.filter((b) => !ids.includes(b.id)))
+    if (gone.length) await this.appendJournal('note', `box acked and Worker deleted sealed blobs: ${gone.map((b) => b.item).join(', ')}`, { stepName: 'secrets' })
+    return { status: 200, body: { deleted: gone.map((b) => b.id) } }
   }
 
   // Creates the customer's server in their own Hetzner project. Our
@@ -1070,7 +1181,10 @@ export class InstallCore {
     }
     await this.d.kv.delete(K.privateKey)
     await this.d.kv.delete(K.hetznerToken)
-    await this.appendJournal('note', 'install key and any Hetzner token deleted from Worker storage', { stepName: 'close' })
+    await this.d.kv.delete(K.sealedForm)
+    await this.d.kv.delete(K.sealedBlobs)
+    await this.d.kv.delete(K.boxKey)
+    await this.appendJournal('note', 'install key, any Hetzner token, and any sealed form, blobs and box key deleted from Worker storage', { stepName: 'close' })
     if (r.channel_id) {
       try {
         await this.discord().deleteChannel(r.channel_id)
@@ -1106,6 +1220,22 @@ function lastJsonLine(stdout: string): Record<string, unknown> | null {
     }
   }
   return null
+}
+
+const LINK_GONE = 'This link has expired, been used, or is not valid. Ask Jax in your install channel for a new one.'
+
+function randomToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24))
+  let bin = ''
+  for (const b of bytes) bin += String.fromCharCode(b)
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function sameString(a: string, b: string): boolean {
+  if (typeof a !== 'string' || a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
 }
 
 function errText(e: unknown): string {
