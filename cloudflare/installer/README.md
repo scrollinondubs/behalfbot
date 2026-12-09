@@ -1,6 +1,7 @@
 # behalfbot-installer
 
-Cloudflare Worker that runs managed Behalf.bot installs (behalfbot#265). A paid
+Cloudflare Worker that runs managed Behalf.bot installs (behalfbot#265). The
+operator's side of a hand-run install is in `docs/managed-install-runbook.md`. A paid
 or admin-started install gets a private Discord channel, a homework list, a
 start at the confirmed slot, and a 14-day garbage collector that closes the
 channel and removes our SSH key from the customer's box.
@@ -62,8 +63,8 @@ Behalfbot-site (Vercel)
 | `POST /installs/:id/hetzner-server` | admin | Creates the customer's server in their project (see below) and pins it. |
 | `POST /installs/:id/keyform` | admin | `{"user", "items"}` mints the customer's key form link, valid 24h. `user` is the Linux user the bot runs as; `items` come from `KEY_ITEMS` in `src/keyform.ts` (`hetzner_token`, `discord_bot_token`, `github_pat`, `openai_api_key`). Answers `{url, expires_at}`. |
 | `GET`/`POST /k/:id/:token` | the token | The key form itself. Each pasted value is validated, then written to `/home/<user>/<file>` on the pinned box over SSH stdin (Hetzner's goes into the DO). Values never appear in a command, the journal, chat or the reply. |
-| `POST /installs/:id/server` | admin | `{"server_ip", "host_key_fp"}` pins a box created some other way. |
-| `POST /installs/:id/probe` | admin | `{"check": "true" or "uname" or "installer_key_present"}` runs one fixed command on the pinned box. There is no route for arbitrary commands. |
+| `POST /installs/:id/server` | admin | `{"server_ip", "host_key_fp"}` pins a box created some other way, such as one the customer built in their own Hetzner account. Answers with `public_key`, the install's key: append it to root's `authorized_keys` on the box so the key form and probes can reach it. Steps: `docs/managed-install-runbook.md`. |
+| `POST /installs/:id/probe` | admin | `{"check": "true" or "uname" or "installer_key_present" or "operator_key"}` runs one fixed command on the pinned box. `operator_key` adds the operator's fixed public key (`OPERATOR_SSH_PUBKEY`) to `authorized_keys` if missing, for hand-run installs. There is no route for arbitrary commands. |
 | `POST /installs/:id/close` | admin | Closes now: what GC does at day 14. |
 | `POST /installs/:id/finish` | admin | `{"status": "done" or "failed"}` starts the GC clock. Stand-in until the runbook agent exists. |
 | `POST /installs/:id/agent-repo` | admin | Gives the agent its own private repo (see below). Stand-in until the runbook agent calls it. |
