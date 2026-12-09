@@ -53,9 +53,10 @@ Related: `docs/installer-homework.md` (what the customer prepares),
    console with that key selected: Ubuntu 24.04, type CX33. When CX33 is sold
    out, CPX32 is the closest match.
 2. SSH in as root. **Have the customer confirm the host key fingerprint** before
-   you trust it: they run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in
-   the Hetzner web console and read you the `SHA256:` value. Compare it with what
-   your SSH client shows.
+   you pin it. This box was not made by the Worker, so its host key was not set
+   by construction, and first-use trust alone is not enough. Compare the
+   `SHA256:` value your SSH client shows with one the customer gets from the box
+   by a route other than your SSH connection, and only pin it if they match.
 3. Pin it: `POST /installs/:id/server {"server_ip": "<ip>", "host_key_fp": "SHA256:..."}`.
    The reply carries `public_key`, the install's own installer key.
 4. Append that `public_key` line to `/root/.ssh/authorized_keys` on the box.
