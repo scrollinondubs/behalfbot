@@ -74,3 +74,12 @@ test('writeEnvCommand: fixed pieces only', () => {
   assert.match(cmd, /^set -e; umask 077; f='\/home\/mochii\/\.behalfbot\/\.env'/)
   assert.match(cmd, /v=\$\(cat\)/)
 })
+
+test('writeEnvCommand: chowns every directory it may create, not just the last', () => {
+  const cmd = writeEnvCommand('mochii', KEY_ITEMS.discord_bot_token)
+  const chown = cmd.split('; ').find((p) => p.startsWith('chown '))
+  assert.equal(
+    chown,
+    `chown mochii:mochii "$f" '/home/mochii/.claude' '/home/mochii/.claude/channels' '/home/mochii/.claude/channels/discord'`,
+  )
+})

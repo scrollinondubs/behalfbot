@@ -443,5 +443,6 @@ Drive, and the server offers no tool filter with which we could make it so.
 ## Cross-references
 
 - `docs/hydration.md` - what bootstrap does with what you staged
+- `docs/managed-install-runbook.md` - how the operator runs a managed install, including the customer-built server and Windows laptop (WSL2) paths
 - `docs/mcp-setup.md` - per-MCP wiring, including the three Google servers
 - `docs/security.md` - the guardrail model these credentials sit behind

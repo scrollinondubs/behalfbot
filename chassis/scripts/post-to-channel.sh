@@ -38,7 +38,9 @@ fi
 CHANNEL_UPPER=$(echo "$CHANNEL" | tr '[:lower:]' '[:upper:]')
 INSTANCE_PREFIX=""
 if [[ -n "${INSTANCE_NAME:-}" ]]; then
-  INSTANCE_PREFIX="$(echo "$INSTANCE_NAME" | tr '[:lower:]' '[:upper:]')_"
+  # shellcheck source=chassis/scripts/_instance-prefix.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/_instance-prefix.sh"
+  INSTANCE_PREFIX="$(instance_prefix "$INSTANCE_NAME")"
 fi
 
 WEBHOOK_VAR="${INSTANCE_PREFIX}${CHANNEL_UPPER}_WEBHOOK_URL"

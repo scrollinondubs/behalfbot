@@ -120,7 +120,9 @@ fi
 # to chassis defaults that Toby hit.
 INSTANCE_PREFIX=""
 if [[ -n "${INSTANCE_NAME:-}" ]]; then
-    INSTANCE_PREFIX="$(printf '%s' "$INSTANCE_NAME" | tr '[:lower:]' '[:upper:]')_"
+    # shellcheck source=chassis/scripts/_instance-prefix.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/_instance-prefix.sh"
+    INSTANCE_PREFIX="$(instance_prefix "$INSTANCE_NAME")"
 fi
 
 WEBHOOK_OK=true
@@ -136,6 +138,7 @@ for key in BRIEFINGS OPS LEADS SOCIAL ALERTS; do
             BRIEFINGS|OPS)
                 say "FAIL: neither $prefixed nor $bare is set" >&2
                 say "  $key webhook required for chassis briefings/ops surface." >&2
+                say "  The bot can make it: python3 chassis/scripts/discord-create-webhooks.py" >&2
                 WEBHOOK_OK=false
                 ;;
             *)

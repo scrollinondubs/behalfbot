@@ -86,6 +86,10 @@ export function parseKeyFormCreate(body: Record<string, unknown>): { ok: true; u
 // KEY_ITEMS or a validated user name, never from the request.
 export function writeEnvCommand(user: string, item: KeyItem): string {
   const f = `/home/${user}/${item.file}`
+  // mkdir -p runs as root, so every directory it creates under the home is
+  // root-owned and the bot cannot reach its own file. Chown each one.
+  const parts = item.file.split('/').slice(0, -1)
+  const dirs = parts.map((_, i) => `'/home/${user}/${parts.slice(0, i + 1).join('/')}'`)
   return [
     'set -e',
     'umask 077',
@@ -97,7 +101,7 @@ export function writeEnvCommand(user: string, item: KeyItem): string {
     `{ grep -v '^${item.env}=' "$f" || true; printf '%s=%s\\n' '${item.env}' "$v"; } > "$f.tmp"`,
     'mv "$f.tmp" "$f"',
     'chmod 600 "$f"',
-    `chown ${user}:${user} "$f" "$(dirname "$f")"`,
+    `chown ${user}:${user} "$f" ${dirs.join(' ')}`,
   ].join('; ')
 }
 

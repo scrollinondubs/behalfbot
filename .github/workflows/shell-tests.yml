@@ -14,6 +14,11 @@ on:
       - 'chassis/scripts/_chassis-update-health.sh'
       - 'chassis/scripts/chassis-update.sh'
       - 'chassis/scripts/test-chassis-update-health.sh'
+      - 'chassis/scripts/_instance-prefix.sh'
+      - 'chassis/scripts/preflight-bot-identity.sh'
+      - 'chassis/scripts/test-instance-prefix.sh'
+      - 'chassis/scripts/bootstrap-discord-access.sh'
+      - 'chassis/scripts/test-bootstrap-discord-access.sh'
       - 'chassis/scripts/_env.sh'
       - 'chassis/scripts/resolve-plugin-root.sh'
       - 'chassis/scripts/test-plugin-root-resolution.sh'
@@ -103,6 +108,11 @@ on:
       - 'chassis/scripts/_chassis-update-health.sh'
       - 'chassis/scripts/chassis-update.sh'
       - 'chassis/scripts/test-chassis-update-health.sh'
+      - 'chassis/scripts/_instance-prefix.sh'
+      - 'chassis/scripts/preflight-bot-identity.sh'
+      - 'chassis/scripts/test-instance-prefix.sh'
+      - 'chassis/scripts/bootstrap-discord-access.sh'
+      - 'chassis/scripts/test-bootstrap-discord-access.sh'
       - 'chassis/scripts/_env.sh'
       - 'chassis/scripts/resolve-plugin-root.sh'
       - 'chassis/scripts/test-plugin-root-resolution.sh'
@@ -784,3 +794,23 @@ jobs:
             exit 1
           fi
           echo "all $RAN suites pass on macOS: bash 3.2.57, zsh 5.9, BSD userland"
+
+  instance-prefix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # A display name with an accent ("Zoë") made the bot-identity
+      # pre-flight build ZOë_BRIEFINGS_WEBHOOK_URL, which bash rejects, and
+      # bootstrap failed. Proves the prefix stays [A-Z0-9_] and the pre-flight
+      # passes with such a name.
+      - run: bash chassis/scripts/test-instance-prefix.sh
+
+  bootstrap-discord-access:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The script wrote only the chassis access format, which the Discord
+      # plugin does not read, so a fresh bot ignored every message. Proves the
+      # plugin keys are written on a fresh file, added to a chassis-only file,
+      # and merged into a plugin-managed file without dropping anything.
+      - run: bash chassis/scripts/test-bootstrap-discord-access.sh

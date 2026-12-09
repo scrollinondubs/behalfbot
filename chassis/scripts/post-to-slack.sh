@@ -56,7 +56,9 @@ fi
 CHANNEL_UPPER=$(printf '%s' "$CHANNEL" | tr '[:lower:]' '[:upper:]')
 INSTANCE_PREFIX=""
 if [[ -n "${INSTANCE_NAME:-}" ]]; then
-    INSTANCE_PREFIX="$(printf '%s' "$INSTANCE_NAME" | tr '[:lower:]' '[:upper:]')_"
+    # shellcheck source=chassis/scripts/_instance-prefix.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/_instance-prefix.sh"
+    INSTANCE_PREFIX="$(instance_prefix "$INSTANCE_NAME")"
 fi
 
 CHANNEL_VAR="${INSTANCE_PREFIX}${CHANNEL_UPPER}_SLACK_CHANNEL_ID"
