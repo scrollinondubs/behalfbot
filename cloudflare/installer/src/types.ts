@@ -34,6 +34,10 @@ export interface InstallerVars {
   OPERATOR_GITHUB_LOGIN?: string
   // Comma-separated Discord user ids added to every install channel.
   OPERATOR_DISCORD_IDS?: string
+  // 'off' stops the plaintext key form (keyform.ts) taking box keys, once the
+  // sealed form (sealed.ts) has replaced it. Unset means on. The Hetzner
+  // token, the Worker's own credential, stays on the plaintext form either way.
+  KEYFORM_PLAINTEXT?: string
 }
 
 // Handlers return this instead of throwing so results cross the DO RPC

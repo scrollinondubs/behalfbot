@@ -11,6 +11,15 @@ Hetzner box, one on a server the customer built in their own Hetzner account,
 one on a Windows laptop under WSL2. Each section says which of these it came from
 when that matters.
 
+**Two orders exist while the sealed key form rolls out (behalfbot#362).** The
+sealed order (section 7) is the target: the operator is locked out of the box
+before any customer key goes in, and never sees, holds or relays one. The
+older order in sections 1 to 6 still works and is what installs used up to
+December 2026; use it only when the sealed order is blocked, and say why in
+the install journal. **The sealed routes only exist once the Worker is
+redeployed with behalfbot#362, which needs Sean's approval.** Until then the
+sealed order 404s and the older order is the only one.
+
 Related: `docs/installer-homework.md` (what the customer prepares),
 `docs/hydration.md` (what bootstrap does), `cloudflare/installer/README.md`
 (the Worker's routes).
@@ -210,3 +219,172 @@ step rather than waiting to be asked, and do it with them:
 
 If the customer wants the keys left on for later help, record that as an
 installer followup with a date, so it is not forgotten.
+
+## 7. Sealed order: lock out first, then keys (behalfbot#362)
+
+The rule: **we must never be able to see a customer key, whatever the
+process.** The Worker, Jax and Autopilot hold ciphertext at most. Every step
+that touches a key runs on the box, as the box, after the operator's access
+is gone.
+
+| Step | Who | Where |
+|---|---|---|
+| 7.1 Vanilla box | operator | paths A, B or C above, no customer keys |
+| 7.2 Box keypair | operator, as root on the box | `key-intake.py init` |
+| 7.3 Register the box key | operator | `PUT /installs/:id/box-key` |
+| 7.4 Customer's own way in | customer | Hetzner console, or their laptop |
+| 7.5 Lock the operator out | operator, then verified | box + Worker probe |
+| 7.6 Check the fingerprint | customer | their own console |
+| 7.7 Sealed key form | customer | browser |
+| 7.8 Key intake | the box | systemd timer, or the customer runs it |
+| 7.9 On-box setup | customer | their own console, guided in Discord |
+| 7.10 Claude login | customer | one command on their own console |
+
+### 7.1 Vanilla box
+
+Provision as in section 1: Hetzner box (A or B) or the WSL2 laptop (C), the
+chassis clone, the bot user, Docker. No customer secrets yet. **The Hetzner
+API token is the exception and stays on the plaintext key form**
+(`POST /installs/:id/keyform {"items": ["hetzner_token"]}`). It is the
+Worker's own credential for creating the box in the customer's project, it
+never goes to the box, and close deletes it. The sealed form refuses it.
+
+### 7.2 Box keypair
+
+On the box, as root, from the chassis clone:
+
+```bash
+sudo python3 chassis/scripts/key-intake.py init \
+  --worker https://behalfbot-installer.sean-8a1.workers.dev \
+  --install <install_id> --user <bot>
+```
+
+It makes an RSA-4096 keypair and a random fetch token, both root 0600 under
+`/etc/behalfbot/key-intake/`; copies itself to
+`/usr/local/sbin/behalfbot-key-intake` (root-owned, so the bot user cannot
+change what root runs); and starts `behalfbot-key-intake.timer`, which pulls
+once a minute. It prints one JSON line of public values: `public_key`, `fp`,
+`token_sha256`. The token itself never leaves the box.
+
+### 7.3 Register the box key
+
+```bash
+curl -sS -X PUT -H "Authorization: Bearer $ADMIN" -H 'content-type: application/json' \
+  --data '{"public_key": "<public_key>", "token_sha256": "<token_sha256>"}' \
+  https://behalfbot-installer.sean-8a1.workers.dev/installs/<install_id>/box-key
+```
+
+The reply's `fp` is computed by the Worker and must equal the `fp` from 7.2.
+Registering a different key later voids any open sealed form and any stored
+blobs, and is journaled.
+
+### 7.4 Customer's own way in
+
+After lockout the customer is the only one who can type on the box, so they
+need a working login first. A Worker-made or customer-built Hetzner box has
+no root password (the SSH key at create stops Hetzner emailing one). The
+customer, in the Hetzner Console: the server > Rescue > Reset root password,
+then opens the server's Console (the `>_` button), logs in as root with that
+password and runs `whoami`. Do not go on until they see `root`. Path C: the
+laptop is theirs already; they open the Ubuntu terminal and run `sudo -v`.
+
+### 7.5 Lock the operator out
+
+Before any key goes in. With the customer watching in the channel:
+
+1. Remove the installer key (the `behalfbot-installer-<install_id>` line) from
+   every `authorized_keys` on the box, root and the bot user.
+2. Delete any temporary `/etc/sudoers.d/<user>` rule.
+3. Remove the operator key (`jax-installs`) last, from the same session.
+   Path C: the customer also removes the Tailscale node share.
+4. Verify: `POST /installs/:id/probe {"check": "true"}` must now fail, and a
+   fresh `ssh root@<ip>` from the operator must be refused. **Never verify with
+   the `operator_key` probe: it adds the key back.** Do not use
+   `POST /installs/:id/close` for lockout either: it also deletes the channel.
+
+The day-14 close will report to ops that it could not remove the installer key
+from the box. That is expected after a lockout; the key is already gone.
+
+Accepted trade: after this we cannot debug the box unless the customer grants
+access again for a while. If they do, record a followup to remove it again.
+
+### 7.6 Check the fingerprint
+
+The customer, in the console from 7.4, runs:
+
+```bash
+sudo behalfbot-key-intake fingerprint
+```
+
+### 7.7 Sealed key form
+
+`POST /installs/:id/sealed-form {"items": ["discord_bot_token", "github_pat", ...]}`
+(admin) answers `{url, expires_at, box_key_fp}`. Send the customer the `url`.
+The page shows the fingerprint of the key it really encrypts to, computed in
+their browser. **It must match what 7.6 printed.** If it does not, they stop
+and paste nothing.
+
+Each value is checked against the item's pattern in the browser, then
+encrypted there to the box key with RSA-OAEP (SHA-256). The Worker accepts
+only exact ciphertexts, keeps them 24 hours at most, and the link works once.
+For a second batch, mint a new link.
+
+### 7.8 Key intake
+
+The box timer picks the blobs up within a minute, decrypts them locally,
+writes each value to the file and variable `KEY_ITEMS` names (as the bot
+user, mode 0600), and acks, so the Worker deletes them. The install journal
+shows `box acked and Worker deleted sealed blobs: <items>`. The customer can
+also run it by hand: `sudo behalfbot-key-intake pull` prints only item names.
+
+### 7.9 On-box setup
+
+Everything that needs a key runs on the box as the box, never as the
+operator. Until the bot can drive this itself, the customer runs each step
+from their own console while we guide them, one step per message, in the
+install channel:
+
+```bash
+sudo -iu <bot>
+python3 ~/behalfbot/chassis/scripts/discord-create-webhooks.py --customer-home ~/.behalfbot
+CHASSIS_HOME=~/behalfbot CUSTOMER_HOME=~/.behalfbot bash ~/behalfbot/bootstrap.sh
+```
+
+The first line gives them a shell as the bot, so `~` is the bot's home in the
+next two. The paths assume the default chassis clone at `~/behalfbot`; change
+them if this install put it elsewhere. Section 3 lists what bootstrap reads.
+Not yet run end to end in this order: the first sealed install should check
+each line before the next customer gets it.
+
+### 7.10 Claude login (decided 2026-12-09)
+
+Sean's call: after lockout, **the customer runs one command on their own box**
+and we guide them in the install channel. The login code is pasted only on
+their console; we never see it.
+
+Today that is `sudo -iu <bot>`, then `cd ~/.behalfbot && claude` (bootstrap
+pre-seeds folder trust for that directory), and the customer walks the screens in section 5 themselves (theme, login, trust, the
+MCP picker, bypass mode, then
+`/plugin install discord@claude-plugins-official`). A first-login script that
+answers every screen except the login itself is the follow-up; it is not
+written yet because the `~/.claude.json` keys it would pre-seed have to be
+checked against the installed CLI first.
+
+### Known limits
+
+- **The Worker serves the form and its JavaScript**, so a malicious or
+  compromised Worker could serve a page that encrypts to a key of its own.
+  The fingerprint check in 7.6 and 7.7 is the defence, and it only works if
+  the customer really compares the two. A follow-up has the customer's own
+  bot post the fingerprint in their own server, so it does not depend on a
+  console.
+- **The box timer calls the Worker every minute for good.** Before the box
+  key is registered, and after close, each call gets a 401. Cheap, but noisy
+  in the Worker logs; stopping the timer once intake is done is a follow-up.
+- **The box keypair is made while the operator still has root (7.2).** An
+  operator who copied it then could open later blobs. Customers who want to
+  rule that out run `sudo behalfbot-key-intake init --rotate ...` from their
+  own console after lockout, and we register the new key; the fingerprint
+  check then covers the new key.
+- **The values are plaintext on the box**, in the bot user's env files, as
+  before. The sealed form protects the path to the box, not the box.
