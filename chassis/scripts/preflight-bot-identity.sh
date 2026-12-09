@@ -138,6 +138,7 @@ for key in BRIEFINGS OPS LEADS SOCIAL ALERTS; do
             BRIEFINGS|OPS)
                 say "FAIL: neither $prefixed nor $bare is set" >&2
                 say "  $key webhook required for chassis briefings/ops surface." >&2
+                say "  The bot can make it: python3 chassis/scripts/discord-create-webhooks.py" >&2
                 WEBHOOK_OK=false
                 ;;
             *)
