@@ -26,8 +26,8 @@ Commands (all as root):
       Prints the item table as JSON (no values), for the parity test.
 
 Values are never printed, logged or passed on a command line: only item names
-and outcomes. Each value is written by a child process that has dropped to
-the bot user, so every file and directory it makes is the bot's by
+and outcomes. Each value is written by a child process running as the bot
+user, so every file and directory it makes is the bot's by
 construction, and a symlink the bot planted cannot redirect a root write.
 
 Plaintext format, checked before anything is written:
@@ -298,26 +298,32 @@ def upsert_env(home: str, rel: str, env: str, value: str) -> None:
 
 
 def write_as_user(user: str, values: list[tuple[str, str]]) -> bool:
-    """Writes (item, value) pairs as `user` in a forked child. True on success."""
+    """Writes (item, value) pairs as `user` in a child process. True on success.
+
+    The child is this script re-run with the bot's uid and gid and no extra
+    groups; the values go over its stdin, never its argv.
+    """
     pw = pwd.getpwnam(user)
     home = os.environ.get("KEY_INTAKE_HOME", pw.pw_dir)
-    pid = os.fork()
-    if pid == 0:
-        code = 0
-        try:
-            if os.geteuid() == 0:
-                os.setgroups([])
-                os.setgid(pw.pw_gid)
-                os.setuid(pw.pw_uid)
-            os.umask(0o077)
-            for item, value in values:
-                upsert_env(home, ITEMS[item]["file"], ITEMS[item]["env"], value)
-        except Exception as e:  # noqa: BLE001 - the child reports a class name only
-            print(f"key-intake: writing failed: {e.__class__.__name__}", file=sys.stderr)
-            code = 1
-        os._exit(code)
-    _, status = os.waitpid(pid, 0)
-    return os.waitstatus_to_exitcode(status) == 0
+    drop = {"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": []} if os.geteuid() == 0 else {}
+    res = subprocess.run(
+        [sys.executable, os.path.realpath(__file__), "_write", home],
+        input=json.dumps(values).encode(),
+        cwd="/",
+        **drop,
+    )
+    return res.returncode == 0
+
+
+def cmd_write(a: argparse.Namespace) -> int:
+    os.umask(0o077)
+    try:
+        for item, value in json.load(sys.stdin):
+            upsert_env(a.home, ITEMS[item]["file"], ITEMS[item]["env"], value)
+    except Exception as e:  # noqa: BLE001 - report a class name only, never a value
+        print(f"key-intake: writing failed: {e.__class__.__name__}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_pull(a: argparse.Namespace) -> int:
@@ -376,6 +382,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--quiet", action="store_true")
     p.set_defaults(fn=cmd_pull)
     sub.add_parser("items").set_defaults(fn=cmd_items)
+    w = sub.add_parser("_write", help=argparse.SUPPRESS)
+    w.add_argument("home")
+    w.set_defaults(fn=cmd_write)
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
