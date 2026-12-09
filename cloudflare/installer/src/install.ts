@@ -72,7 +72,13 @@ export const ADMIN_START_MESSAGE = "It's install time. Jax will be with you here
 
 // Fixed probes for the admin probe route. Arbitrary commands only ever come
 // from the runbook agent, never over HTTP.
-export const PROBES = ['true', 'uname', 'installer_key_present'] as const
+export const PROBES = ['true', 'uname', 'installer_key_present', 'operator_key'] as const
+
+// The operator's (Jax's) own key for hand-run installs, until the runbook
+// agent does the chassis install through the Worker. Public, fixed in code:
+// the route takes no key from the caller. Removed by the same close step only
+// if added to removeKeyCommand; until then the operator removes it at handoff.
+export const OPERATOR_SSH_PUBKEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKgikqxuzGMhuP6bOXVOOeK9i5dzbHMXRJyno0CILLV9 jax-installs'
 export type Probe = (typeof PROBES)[number]
 
 // Hetzner Cloud tokens are 64 alphanumerics; anything else is a paste error.
@@ -567,7 +573,10 @@ export class InstallCore {
     let cmd: string
     if (check === 'true') cmd = 'true'
     else if (check === 'uname') cmd = 'uname -a'
-    else {
+    else if (check === 'operator_key') {
+      const blob = OPERATOR_SSH_PUBKEY.split(' ')[1]
+      cmd = `grep -qF '${blob}' "$HOME/.ssh/authorized_keys" || echo '${OPERATOR_SSH_PUBKEY}' >> "$HOME/.ssh/authorized_keys"; grep -cF '${blob}' "$HOME/.ssh/authorized_keys"`
+    } else {
       const blob = ((await this.d.kv.get<string>(K.publicKey)) ?? '').split(' ')[1] ?? ''
       cmd = `grep -cF '${blob}' "$HOME/.ssh/authorized_keys" || true`
     }
