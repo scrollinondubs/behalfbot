@@ -22,13 +22,26 @@ export const SERVER_CANDIDATES: ReadonlyArray<{ type: string; location: string }
   { type: 'cx43', location: 'nbg1' },
   { type: 'cx43', location: 'fsn1' },
   { type: 'cx43', location: 'hel1' },
+  // Cost-optimized cx stock ran out across all three EU sites on 2026-12-09
+  // (Tamara's install). Fall through to the regular-performance AMD line,
+  // then dedicated vCPU. Older and newer type names are both listed; a name
+  // Hetzner does not know is skipped like a stock miss.
+  { type: 'cpx32', location: 'nbg1' },
+  { type: 'cpx32', location: 'fsn1' },
+  { type: 'cpx32', location: 'hel1' },
+  { type: 'cpx31', location: 'nbg1' },
+  { type: 'cpx31', location: 'fsn1' },
+  { type: 'cpx31', location: 'hel1' },
+  { type: 'ccx13', location: 'nbg1' },
+  { type: 'ccx13', location: 'fsn1' },
+  { type: 'ccx13', location: 'hel1' },
 ]
 
 // Hetzner answers an out-of-stock create with resource_unavailable or a
 // placement error. Anything else (bad token, quota, invalid input) is not
 // retried at another location.
 export function isStockError(e: unknown): boolean {
-  return e instanceof HetznerError && /resource_unavailable|placement_error|unavailable/i.test(e.message)
+  return e instanceof HetznerError && /resource_unavailable|placement_error|unavailable|server[_ ]type|deprecated/i.test(e.message)
 }
 
 export class HetznerError extends Error {
