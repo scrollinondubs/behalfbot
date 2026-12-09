@@ -323,6 +323,20 @@ test('slots: a slot held by another open install is a 409 slot_taken; free again
   assert.equal((await patch(b.body.install_id, slot)).status, 200)
 })
 
+test('slots: a booking holds the whole hour, so starts less than 60 min apart conflict', async () => {
+  const w = makeWorld()
+  const a = await createInstall(w)
+  const b = await createInstall(w, { ...STRIPE, purchase_id: 44 })
+  const slot = w.clock.s + 86400
+  const patch = (id, at) => w.request('PATCH', `/installs/${id}`, { body: { scheduled_at: at }, ...site })
+
+  assert.equal((await patch(a.body.install_id, slot)).status, 200)
+  assert.equal((await patch(b.body.install_id, slot + 1800)).status, 409, '30 min after overlaps')
+  assert.equal((await patch(b.body.install_id, slot - 1800)).status, 409, '30 min before overlaps')
+  assert.equal((await patch(b.body.install_id, slot + 3600)).status, 200, 'the next full hour is free')
+  assert.equal((await patch(a.body.install_id, slot + 1800)).status, 409, 'moving into a neighbour is refused too')
+})
+
 test('slots: an install created with scheduled_at holds that slot', async () => {
   const w = makeWorld()
   const slot = w.clock.s + 86400
