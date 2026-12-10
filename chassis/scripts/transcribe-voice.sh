@@ -95,6 +95,19 @@ download_model() (
   echo "Whisper model saved to $MODEL" >&2
 )
 
+# Checked before any model download: a live chassis tree can run this script
+# on an older image that has no whisper-cli, and 470 MB would be wasted.
+if ! command -v "$WHISPER" >/dev/null 2>&1; then
+  echo "ERROR: $WHISPER not on PATH (set WHISPER_CLI to override)." >&2
+  echo "On a container install this means the chassis image predates behalfbot#368; update the image." >&2
+  exit 1
+fi
+
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  echo "ERROR: ffmpeg required to convert audio to 16kHz WAV" >&2
+  exit 1
+fi
+
 if [[ ! -f "$MODEL" ]]; then
   if (( AUTO_DOWNLOAD )); then
     download_model
@@ -105,16 +118,6 @@ if [[ ! -f "$MODEL" ]]; then
     echo "  Linux: unset WHISPER_MODEL_PATH and the model downloads on first use" >&2
     exit 1
   fi
-fi
-
-if ! command -v "$WHISPER" >/dev/null 2>&1; then
-  echo "ERROR: $WHISPER not on PATH (set WHISPER_CLI to override)" >&2
-  exit 1
-fi
-
-if ! command -v ffmpeg >/dev/null 2>&1; then
-  echo "ERROR: ffmpeg required to convert audio to 16kHz WAV" >&2
-  exit 1
 fi
 
 # whisper-cli only reliably reads WAV - convert with ffmpeg

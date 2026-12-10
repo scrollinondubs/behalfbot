@@ -82,7 +82,7 @@ reset() {
   mkdir -p "$T/cust"
   : > "$T/curl.log"; : > "$T/whisper.log"
   export CUSTOMER_HOME="$T/cust"
-  unset WHISPER_MODEL_PATH CURL_FAIL CURL_SLEEP STUB_UNAME CHASSIS_HOME
+  unset WHISPER_MODEL_PATH WHISPER_CLI CURL_FAIL CURL_SLEEP STUB_UNAME CHASSIS_HOME
   export CURL_BODY="GOOD-MODEL"
 }
 run() { RC=0; OUT="$(bash "$SCRIPT" "$T/note.ogg" 2>"$T/err")" || RC=$?; }
@@ -150,6 +150,16 @@ run
 check "macOS: non-zero exit without brew model" '[[ $RC != 0 ]]'
 check "macOS: Homebrew path" 'grep -q "/opt/homebrew/share/whisper-cpp/ggml-small.bin" "$T/err"'
 check "macOS: no download" '[[ $(curl_calls) == 0 ]]'
+
+# 6b. Old image without whisper-cli: refuses before downloading 470 MB.
+reset
+export WHISPER_CLI=/nonexistent/whisper-cli
+run
+check "no whisper-cli: non-zero exit" '[[ $RC != 0 ]]'
+check "no whisper-cli: points at the image" 'grep -q "update the image" "$T/err"'
+check "no whisper-cli: no download" '[[ $(curl_calls) == 0 ]]'
+check "no whisper-cli: no model file" '[[ ! -e "$T/cust/$MODEL_REL" ]]'
+unset WHISPER_CLI
 
 # 7. Two notes at once: the lock means one download, both transcribe.
 reset
