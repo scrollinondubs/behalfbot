@@ -166,6 +166,12 @@ else
     as_bot mkdir -p "$CU/state" && as_bot touch "$DONE_MARK"
     say "  Done."
 fi
+# The dispatcher runs heartbeats and scheduled tasks. Bootstrap does not start
+# it (behalfbot#365); without it nothing scheduled ever fires. The plain
+# compose call keeps the override, which names the derived image.
+quiet as_bot docker compose up -d chassis \
+    || fail "Could not start the background service (the dispatcher)."
+say "  Background service (dispatcher) is running."
 
 # ---- 3. access list -----------------------------------------------------------
 
@@ -206,7 +212,9 @@ fi
 # /app/customer), and the CLI itself migrates bypass acceptance to
 # skipDangerousModePermissionPrompt in settings.json. MCP servers whose key is
 # still a <PLACEHOLDER> start disabled instead of failing every session.
-as_bot python3 - "$H/.claude.json" "$H/.claude/settings.json" "$CU/.mcp.json" <<'PY' || fail "Could not write Claude's settings."
+HAS_PAT=""
+has_key GITHUB_PAT "$CU/.env" && HAS_PAT=1
+as_bot env HAS_PAT="$HAS_PAT" python3 - "$H/.claude.json" "$H/.claude/settings.json" "$CU/.mcp.json" <<'PY' || fail "Could not write Claude's settings."
 import json, os, re, sys
 
 def load(p):
@@ -236,17 +244,62 @@ c = load(cj)
 c["hasCompletedOnboarding"] = True
 c.setdefault("theme", "dark")
 c.setdefault("projects", {}).setdefault("/app/customer", {})["hasTrustDialogAccepted"] = True
+# "Try the new fullscreen renderer?" (Claude Code 2.1.333) blocks the session
+# until answered, so the first Discord message gets "typing" and nothing
+# (behalfbot#366). The CLI stops asking once this count is high.
+c["fullscreenUpsellSeenCount"] = max(int(c.get("fullscreenUpsellSeenCount") or 0), 99)
 save(cj, c)
+
+# GitHub: the sealed form writes GITHUB_PAT to the customer .env, and the
+# entrypoint loads that file. Point the github MCP server at the variable
+# rather than a literal copy of the token, and switch it on.
+m = load(mcp)
+servers = m.get("mcpServers") or {}
+pat = os.environ.get("HAS_PAT") == "1"
+if pat and "github" in servers:
+    env = servers["github"].setdefault("env", {})
+    if env.get("GITHUB_PERSONAL_ACCESS_TOKEN") != "${GITHUB_PAT}":
+        env["GITHUB_PERSONAL_ACCESS_TOKEN"] = "${GITHUB_PAT}"
+        save(mcp, m)
 
 s = load(sj)
 s["skipDangerousModePermissionPrompt"] = True
-servers = load(mcp).get("mcpServers") or {}
 if servers and "enabledMcpjsonServers" not in s and "disabledMcpjsonServers" not in s:
     keyless = sorted(n for n, v in servers.items() if re.search(r"<[A-Z][A-Z0-9_]*>", json.dumps(v)))
     s["enabledMcpjsonServers"] = sorted(n for n in servers if n not in keyless)
     s["disabledMcpjsonServers"] = keyless
+if pat and "github" in servers and "github" in (s.get("disabledMcpjsonServers") or []):
+    s["disabledMcpjsonServers"] = [n for n in s["disabledMcpjsonServers"] if n != "github"]
+    s["enabledMcpjsonServers"] = sorted(set(s.get("enabledMcpjsonServers") or []) | {"github"})
 save(sj, s)
 PY
+if [[ -n "$HAS_PAT" ]]; then
+    # gh reads GH_TOKEN; git gets an identity and gh as its credential helper.
+    # $HOME in the container is not kept across restarts (only ~/.claude is
+    # mounted), so git's global config lives under the customer home.
+    grep -qE '^GH_TOKEN=' "$CU/.env" || as_bot bash -c 'printf "GH_TOKEN=\${GITHUB_PAT}\n" >> "$1"' _ "$CU/.env"
+    grep -qE '^GIT_CONFIG_GLOBAL=' "$CU/.env" || as_bot bash -c 'printf "GIT_CONFIG_GLOBAL=/app/customer/state/gitconfig\n" >> "$1"' _ "$CU/.env"
+    if [[ ! -s "$CU/state/gitconfig" ]]; then
+        as_bot python3 - "$CU/.env" "$CU/state/gitconfig" <<'PY' >>"$LOG" 2>&1 || say "  (Could not look up the GitHub account; the assistant can set its git name later.)"
+import json, re, sys, urllib.request
+tok = ""
+for line in open(sys.argv[1]):
+    m = re.match(r"^(?:export )?GITHUB_PAT=['\"]?([^'\"\s]+)", line)
+    if m:
+        tok = m.group(1)
+req = urllib.request.Request("https://api.github.com/user", headers={
+    "Authorization": "Bearer " + tok, "User-Agent": "behalfbot-finish", "Accept": "application/vnd.github+json"})
+u = json.load(urllib.request.urlopen(req, timeout=20))
+login, uid = u["login"], u["id"]
+with open(sys.argv[2], "w") as f:
+    f.write(f"[user]\n\tname = {login}\n\temail = {uid}+{login}@users.noreply.github.com\n"
+            "[credential \"https://github.com\"]\n\thelper = \n\thelper = !gh auth git-credential\n"
+            "[init]\n\tdefaultBranch = main\n")
+print(f"git identity set to {login}")
+PY
+    fi
+    say "  GitHub token wired up for gh, git and the GitHub tools."
+fi
 say "  Discord plugin installed; Claude's first-run questions answered."
 
 # ---- 5. keep-alive -------------------------------------------------------------
@@ -324,8 +377,31 @@ restart_if_logged_in() {
     return 0
 }
 
+# A Claude Team or Enterprise seat blocks channels until the organization's
+# Owner turns them on, and Claude then drops every Discord message silently
+# (behalfbot#366). Look at the fresh session once and say so in plain words.
+check_channels() {
+    local i pane
+    for i in 1 2 3 4 5 6; do
+        sleep "${FINISH_CHECK_WAIT:-5}"
+        pane="$(as_bot tmux capture-pane -p -t "$SESSION" 2>/dev/null)"
+        if grep -q "blocked by org policy" <<<"$pane"; then
+            say ""
+            say "STOP: your Claude account is a company (Team or Enterprise) account, and"
+            say "it does not allow Discord yet, so $NAME cannot read your messages."
+            say "The account's Owner turns it on: claude.ai > Admin settings > Claude Code >"
+            say "Channels. Then run  sudo behalfbot-finish  again."
+            as_bot rm -f "$STAMP"
+            return 1
+        fi
+        grep -q "Listening for channel messages" <<<"$pane" && return 0
+    done
+    return 0
+}
+
 say ""
 if restart_if_logged_in; then
+    check_channels || exit 1
     say "All done: Claude is logged in and $NAME is running."
     say "Send $NAME a message in Discord to say hello."
     exit 0
@@ -347,6 +423,7 @@ as_bot tmux attach -t "$SESSION"
 say ""
 if restart_if_logged_in; then
     say "Logged in. $NAME is restarting with Discord switched on."
+    check_channels || exit 1
     say "In about a minute, send $NAME a message in Discord to say hello."
 else
     say "Claude is not logged in yet. Run  sudo behalfbot-finish  again to go back to it."

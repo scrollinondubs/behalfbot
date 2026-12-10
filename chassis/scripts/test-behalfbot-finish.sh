@@ -69,7 +69,9 @@ case "$*" in
   *"plugin install"*)
     mkdir -p ~/.claude
     echo '{"enabledPlugins":{"discord@claude-plugins-official":true}}' > ~/.claude/settings.json ;;
-  *"--channels"*) exec sleep 600 ;;
+  *"--channels"*)
+    [[ -e /tmp/finish-blocked ]] && echo "--channels blocked by org policy (plugin:discord@claude-plugins-official)"
+    exec sleep 600 ;;
 esac
 exit 0
 EOF
@@ -86,7 +88,7 @@ export PATH="$STUB:$PATH" STUB_TOKEN="$TOKEN" INSTALLER_ID="$PRINCIPAL"
 reset_box() {
     runuser -u "$BOT" -- tmux kill-server 2>/dev/null
     rm -rf "$H/behalfbot" "$H/.behalfbot" "$H/.claude" "$H/.claude.json" "$H/$BOT-discord-up.sh" \
-        /etc/behalfbot /usr/local/sbin/behalfbot-* /tmp/finish-units /tmp/finish-pulls "$CALLS" /var/log/behalfbot-finish.log
+        /etc/behalfbot /usr/local/sbin/behalfbot-* /tmp/finish-units /tmp/finish-pulls /tmp/finish-blocked "$CALLS" /var/log/behalfbot-finish.log
     runuser -u "$BOT" -- bash -c '
         mkdir -p ~/behalfbot/chassis/scripts ~/.behalfbot/state ~/.claude
         echo "{}" > ~/.claude.json
@@ -116,7 +118,7 @@ EOF
         --install "inst_01KC$(printf '0%.0s' {1..22})" --user "$BOT" >/dev/null
 }
 
-finish() { FINISH_UNIT_DIR=/tmp/finish-units FINISH_POLL=1 FINISH_KEY_TIMEOUT="${T:-30}" behalfbot-finish </dev/null 2>&1; }
+finish() { FINISH_UNIT_DIR=/tmp/finish-units FINISH_POLL=1 FINISH_CHECK_WAIT=0 FINISH_KEY_TIMEOUT="${T:-30}" behalfbot-finish </dev/null 2>&1; }
 uid=$(id -u "$BOT")
 
 # ---- cases ------------------------------------------------------------------------
@@ -138,6 +140,9 @@ check "webhooks before bootstrap" '[[ $(grep -n "^webhooks" $CALLS | cut -d: -f1
 check "plugin installed non-interactively" 'grep -q "claude plugin install discord@claude-plugins-official --scope user" $CALLS'
 check "access.json allowlists the customer" 'jq -e --arg u $PRINCIPAL ".allowFrom | index(\$u)" $H/.claude/channels/discord/access.json >/dev/null'
 check "onboarding and trust pre-answered" 'jq -e ".hasCompletedOnboarding and .projects[\"/app/customer\"].hasTrustDialogAccepted" $H/.claude.json >/dev/null'
+check "fullscreen renderer prompt pre-answered" 'jq -e ".fullscreenUpsellSeenCount >= 99" $H/.claude.json >/dev/null'
+check "dispatcher started as the bot, after bootstrap" 'grep -qF "docker $BOT $H/behalfbot compose up -d chassis" $CALLS && [[ $(grep -n "chassis bootstrap" $CALLS | cut -d: -f1) -lt $(grep -n "compose up -d chassis" $CALLS | cut -d: -f1) ]]'
+check "no GitHub wiring without a PAT" '! grep -q "^GH_TOKEN=" $H/.behalfbot/.env'
 check "bypass pre-answered, keyless MCP off" 'jq -e ".skipDangerousModePermissionPrompt and .disabledMcpjsonServers == [\"github\"] and .enabledMcpjsonServers == [\"context7\"] and .enabledPlugins" $H/.claude/settings.json >/dev/null'
 check "claude files owned by the bot" '[[ -z "$(find $H/.claude $H/.claude.json ! -user $BOT)" ]]'
 up=$H/$BOT-discord-up.sh
@@ -210,6 +215,31 @@ check "bad Discord id stops before anything runs" '[[ $rc -eq 1 ]] && grep -q "I
 rm -rf /etc/behalfbot
 out="$(finish)"; rc=$?
 check "no key intake: says so" '[[ $rc -eq 1 ]] && grep -q "no key intake set up" <<<"$out"'
+
+echo "10. company seat blocks channels: plain message, and a re-run checks again"
+reset_box
+runuser -u "$BOT" -- bash -c 'echo "{}" > ~/.claude/.credentials.json'
+touch /tmp/finish-blocked
+out="$(FINISH_SYSTEMD=no finish)"; rc=$?; [[ -n "${DEBUG:-}" ]] && printf "%s\n" "$out"
+check "exits 1 and names the fix" '[[ $rc -eq 1 ]] && grep -q "does not allow Discord yet" <<<"$out" && grep -q "Channels" <<<"$out"'
+check "does not say all done" '! grep -q "All done" <<<"$out"'
+rm -f /tmp/finish-blocked
+: >"$CALLS"
+out="$(FINISH_SYSTEMD=no finish)"; rc=$?
+check "re-run after the Owner fixes it: restarts and finishes" '[[ $rc -eq 0 ]] && grep -q "All done" <<<"$out" && grep -q "rm -f $BOT-discord" $CALLS'
+
+echo "11. GitHub PAT present"
+reset_box
+PAT="ghp_$(printf 'y%.0s' {1..36})"
+echo "GITHUB_PAT=$PAT" >>"$H/.behalfbot/.env"
+out="$(FINISH_SYSTEMD=no finish)"; rc=$?; [[ -n "${DEBUG:-}" ]] && printf "%s\n" "$out"
+check "exits 0" '[[ $rc -eq 0 ]]'
+check "github MCP reads the variable, not a literal" 'jq -e ".mcpServers.github.env.GITHUB_PERSONAL_ACCESS_TOKEN == \"\${GITHUB_PAT}\"" $H/.behalfbot/.mcp.json >/dev/null'
+check "github MCP enabled" 'jq -e "(.enabledMcpjsonServers | index(\"github\")) and ((.disabledMcpjsonServers // []) | index(\"github\") | not)" $H/.claude/settings.json >/dev/null'
+check "GH_TOKEN and GIT_CONFIG_GLOBAL in .env, once" '[[ $(grep -c "^GH_TOKEN=\\\${GITHUB_PAT}$" $H/.behalfbot/.env) -eq 1 && $(grep -c "^GIT_CONFIG_GLOBAL=/app/customer/state/gitconfig$" $H/.behalfbot/.env) -eq 1 ]]'
+check "PAT never printed" '! grep -qF "$PAT" <<<"$out" && ! grep -qF "$PAT" /var/log/behalfbot-finish.log'
+FINISH_SYSTEMD=no finish >/dev/null
+check "re-run adds nothing twice" '[[ $(grep -c "^GH_TOKEN=" $H/.behalfbot/.env) -eq 1 ]]'
 
 runuser -u "$BOT" -- tmux kill-server 2>/dev/null
 echo ""

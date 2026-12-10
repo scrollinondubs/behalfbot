@@ -281,12 +281,30 @@ blobs, and is journaled.
 ### 7.4 Customer's own way in
 
 After lockout the customer is the only one who can type on the box, so they
-need a working login first. A Worker-made or customer-built Hetzner box has
-no root password (the SSH key at create stops Hetzner emailing one). The
-customer, in the Hetzner Console: the server > Rescue > Reset root password,
-then opens the server's Console (the `>_` button), logs in as root with that
-password and runs `whoami`. Do not go on until they see `root`. Path C: the
-laptop is theirs already; they open the Ubuntu terminal and run `sudo -v`.
+need a working login first. **Default: their own SSH key, from their own
+terminal** (first sealed install, behalfbot#366: the Hetzner web console would
+not take a pasted password, while copy and paste and Ctrl-b work fine in the
+customer's own Terminal). Before lockout, the customer runs this on their Mac
+or Linux machine and pastes the one line it prints into the channel. It is a
+public key, safe to share:
+
+```bash
+[ -f ~/.ssh/id_ed25519.pub ] || ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519; cat ~/.ssh/id_ed25519.pub
+```
+
+The operator appends it to `/root/.ssh/authorized_keys` with a comment naming
+the customer, and the customer runs `ssh root@<ip>`. Give them `host_key_fp`
+to compare with the fingerprint SSH shows on first connect, then have them run
+`whoami`. Do not go on until they see `root`. They keep this terminal open
+for 7.6 and 7.10.
+
+Fallback, a customer without a terminal: the Hetzner root password and web
+console. Hetzner Console > the project > **click the server's name** (the
+"..." menu in the server list has no password reset) > **Rescue** tab, scroll
+past both red buttons (**do not enable rescue**: it reboots into a recovery
+system) to **Root password** > Reset. Then the `>_` button, log in as root,
+`whoami`. Path C: the laptop is theirs already; they open the Ubuntu terminal
+and run `sudo -v`.
 
 ### 7.5 Lock the operator out
 
@@ -430,12 +448,27 @@ On any failure it prints the step and one line to send us:
 are in `/var/log/behalfbot-finish.log` (root only). Running it again carries
 on from where it stopped.
 
-**Not yet seen on a real box:** the screens after a real login (the MCP
-picker and bypass prompt are pre-answered with keys the CLI accepts, but
-whether either still appears after login was not checkable without an
-account), and Ctrl-b passing through the Hetzner web console. If the bypass
-prompt does appear, the customer picks "Yes, I accept". The first sealed
-install should watch for both.
+**Seen on the first real box (behalfbot#366, December 2026):** theme, trust
+and bypass screens were all skipped as designed. Two things were not:
+
+- Claude Code 2.1.333 asks "Try the new fullscreen renderer?" after the
+  restart and waits, so the first Discord message shows "typing" and then
+  nothing. The finisher now sets `fullscreenUpsellSeenCount` to skip it. That
+  key is read from a live `~/.claude.json` and not yet confirmed to suppress
+  the dialog on a fresh box: if it still shows, the customer picks
+  "2. Not now".
+- A Claude Team or Enterprise seat blocks channels by org policy until the
+  Owner turns them on, and Claude then drops Discord messages silently. The
+  finisher now checks the restarted session for that notice and stops with the
+  fix in plain words; homework asks about it before the slot.
+
+The finisher now also starts the dispatcher (`docker compose up -d chassis`,
+behalfbot#365), and when a `github_pat` has arrived it points the github MCP
+server at `${GITHUB_PAT}`, adds `GH_TOKEN=${GITHUB_PAT}` and
+`GIT_CONFIG_GLOBAL=/app/customer/state/gitconfig` to the customer `.env`, and
+writes the agent account's git identity there (the container's `$HOME` does
+not survive a restart). A PAT sent after the finisher ran needs one more
+`sudo behalfbot-finish` and a session restart.
 
 ### Known limits
 
