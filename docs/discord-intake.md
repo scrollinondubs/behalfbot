@@ -58,11 +58,13 @@ All four are at `chassis/scripts/`:
 
 ### `transcribe-voice.sh <audio-file>`
 
-Local-first voice transcription via [whisper.cpp](https://github.com/ggerganov/whisper.cpp). Accepts ogg / mp3 / wav / flac / m4a; converts non-WAV to 16kHz mono via ffmpeg before passing to `whisper-cli`. Returns plain text on stdout.
+Local-first voice transcription via [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Accepts ogg / mp3 / wav / flac / m4a; converts to 16kHz mono via ffmpeg before passing to `whisper-cli`. Returns plain text on stdout.
+
+The chassis image ships `whisper-cli` (built from a pinned whisper.cpp release, CPU only). The model is not baked into the image: on Linux the first voice note downloads `ggml-small.bin` (about 470 MB) from a pinned Hugging Face revision, checks its SHA-256, and keeps it at `$CUSTOMER_HOME/state/whisper/ggml-small.bin` so it survives container restarts. A lock stops two notes downloading it at once, and a file that fails the checksum is deleted, never used.
 
 Environment overrides:
-- `WHISPER_MODEL_PATH` — defaults to `/opt/homebrew/share/whisper-cpp/ggml-small.bin` (macOS Homebrew path). Set explicitly on Linux installers.
-- `WHISPER_CLI` — override the binary if it's installed somewhere non-standard.
+- `WHISPER_MODEL_PATH` - an explicit model file. Always wins, and is never downloaded into: if it is missing the script errors. Unset, it defaults to `/opt/homebrew/share/whisper-cpp/ggml-small.bin` on macOS (Homebrew) and to the persisted path above on Linux.
+- `WHISPER_CLI` - override the binary if it's installed somewhere non-standard.
 
 Pattern: when a Discord message has an audio attachment (content type starts with `audio/`), the chassis downloads the attachment, runs this script, treats the transcribed text as the typed message body. The user does NOT see "I transcribed your voice note as: ..." — the transcription is a transparent input transformation.
 

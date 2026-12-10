@@ -7,6 +7,7 @@
 # What's inside (image-baked):
 #   - Debian bookworm base, Python 3.12, Node 22 LTS, bun, uv, claude CLI, rbw
 #   - ffmpeg, sqlite3, jq, curl, git, zsh, tini, build-essential
+#   - whisper-cli (whisper.cpp, CPU only); its model downloads on first use
 #   - chassis source tree at /app/chassis (read-only at runtime)
 #   - plugins source tree at /app/plugins (read-only at runtime)
 #   - entrypoint dispatcher loop at /app/docker/entrypoint.sh
@@ -23,6 +24,8 @@ ARG PYTHON_VERSION=3.12
 ARG NODE_MAJOR=22
 ARG BUN_VERSION=1.1.34
 ARG RBW_VERSION=1.13.2
+# whisper.cpp release that whisper-cli is built from (behalfbot#368).
+ARG WHISPER_CPP_VERSION=v1.9.6
 
 # ---------- stage 1: rbw builder (cross-compiles from native host, no QEMU) --
 # rbw is the Rust Bitwarden/Vaultwarden CLI. We build from source because
@@ -61,7 +64,62 @@ RUN set -eux; \
         strip /rbw-out/bin/rbw; \
     fi
 
-# ---------- stage 2: runtime image -------------------------------------------
+# ---------- stage 2: whisper-cli builder -------------------------------------
+# whisper-cli (whisper.cpp) transcribes voice notes via
+# chassis/scripts/transcribe-voice.sh. Debian has no package for it, and
+# without it every Linux install answered voice notes with "I can't
+# transcribe" (behalfbot#368). Same pattern as rbw: the stage runs on the
+# native build arch and cross-compiles arm64, so the C++ build never runs
+# under QEMU.
+#
+# CPU portability: GGML_NATIVE=OFF so the binary is not tuned to the CI
+# runner's CPU. amd64 targets x86-64-v3 (AVX2/FMA/F16C/BMI2, any x86 server
+# since 2013-2015); arm64 targets the armv8-a baseline with NEON. Static
+# ggml/whisper libs and no OpenMP, so the binary needs only libc/libstdc++.
+# The model is not baked (about 470 MB); transcribe-voice.sh downloads it on
+# first use into the customer volume.
+
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS whisper-builder
+ARG TARGETARCH
+ARG BUILDARCH
+ARG WHISPER_CPP_VERSION
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+        amd64) cross_pkg=g++-x86-64-linux-gnu ;; \
+        arm64) cross_pkg=g++-aarch64-linux-gnu ;; \
+        *)     echo "Unsupported TARGETARCH=${TARGETARCH} for whisper-cli" >&2; exit 1 ;; \
+    esac; \
+    [ "${TARGETARCH}" = "${BUILDARCH}" ] && cross_pkg=""; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates git cmake make g++ binutils ${cross_pkg}; \
+    rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch "${WHISPER_CPP_VERSION}" \
+        https://github.com/ggml-org/whisper.cpp.git /src/whisper.cpp
+WORKDIR /src/whisper.cpp
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+        amd64) triple=x86_64-linux-gnu; proc=x86_64; \
+               isa="-DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON" ;; \
+        arm64) triple=aarch64-linux-gnu; proc=aarch64; isa="" ;; \
+    esac; \
+    cross=""; strip_bin=strip; \
+    if [ "${TARGETARCH}" != "${BUILDARCH}" ]; then \
+        cross="-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=${proc} \
+               -DCMAKE_C_COMPILER=${triple}-gcc -DCMAKE_CXX_COMPILER=${triple}-g++"; \
+        strip_bin="${triple}-strip"; \
+    fi; \
+    cmake -B build -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF \
+        -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF \
+        ${isa} ${cross}; \
+    cmake --build build --target whisper-cli -j"$(nproc)"; \
+    mkdir -p /whisper-out; \
+    cp build/bin/whisper-cli /whisper-out/whisper-cli; \
+    "${strip_bin}" /whisper-out/whisper-cli
+
+# ---------- stage 3: runtime image -------------------------------------------
 
 FROM python:${PYTHON_VERSION}-slim-bookworm
 
@@ -315,6 +373,11 @@ RUN if [ "${INSTALLER_UID}" != "${MACOS_INSTALLER_UID}" ]; then \
 
 # Bring in rbw from the builder stage.
 COPY --from=rbw-builder /rbw-out/bin/rbw /usr/local/bin/rbw
+
+# whisper-cli from its builder stage. --help fails the build per arch if the
+# binary is missing a shared lib or was built for the wrong CPU.
+COPY --from=whisper-builder /whisper-out/whisper-cli /usr/local/bin/whisper-cli
+RUN /usr/local/bin/whisper-cli --help >/dev/null
 
 # /home/chassis ownership, made explicit rather than assumed.
 # `useradd --create-home` above only takes ownership of the home dir if it

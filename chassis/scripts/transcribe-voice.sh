@@ -1,16 +1,29 @@
 #!/bin/bash
-# transcribe-voice.sh — transcribe an audio file using whisper-cli (whisper.cpp).
+# transcribe-voice.sh - transcribe an audio file using whisper-cli (whisper.cpp).
 #
 # Usage: transcribe-voice.sh <audio-file-path>
-# Supports: ogg, mp3, wav, flac, m4a (converts non-WAV to 16kHz mono WAV first)
-# Returns plain text transcription on stdout.
+# Supports: ogg, mp3, wav, flac, m4a (converts to 16kHz mono WAV first)
+# Prints the plain text transcription on stdout; everything else goes to stderr.
+#
+# Model path:
+#   WHISPER_MODEL_PATH set   - used as is, never downloaded.
+#   macOS                    - /opt/homebrew/share/whisper-cpp/ggml-small.bin
+#                              (brew install whisper-cpp whisper-cpp-models).
+#   Linux                    - $CUSTOMER_HOME/state/whisper/ggml-small.bin, which
+#                              lives on the customer volume and survives a
+#                              container restart ($HOME does not). Missing on
+#                              first use, it is downloaded (about 470 MB) from a
+#                              pinned Hugging Face revision and checked against
+#                              a pinned SHA-256 (behalfbot#368).
 #
 # Environment overrides:
-#   WHISPER_MODEL_PATH  — defaults to /opt/homebrew/share/whisper-cpp/ggml-small.bin (macOS Homebrew install)
-#                         on Linux, point at /usr/local/share/whisper-cpp/<model>.bin or wherever your install put it
-#   WHISPER_CLI         — defaults to `whisper-cli` from PATH
+#   WHISPER_MODEL_PATH  - explicit model file
+#   WHISPER_CLI         - defaults to `whisper-cli` from PATH
 
 set -euo pipefail
+
+MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin"
+MODEL_SHA256="1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
 
 INPUT="${1:-}"
 
@@ -19,15 +32,79 @@ if [[ -z "$INPUT" || ! -f "$INPUT" ]]; then
   exit 1
 fi
 
-MODEL="${WHISPER_MODEL_PATH:-/opt/homebrew/share/whisper-cpp/ggml-small.bin}"
 WHISPER="${WHISPER_CLI:-whisper-cli}"
+AUTO_DOWNLOAD=0
+
+if [[ -n "${WHISPER_MODEL_PATH:-}" ]]; then
+  MODEL="$WHISPER_MODEL_PATH"
+elif [[ "$(uname -s)" == "Darwin" ]]; then
+  MODEL="/opt/homebrew/share/whisper-cpp/ggml-small.bin"
+else
+  state_root="${CUSTOMER_HOME:-${CHASSIS_HOME:-}}"
+  if [[ -z "$state_root" && -d /app/customer ]]; then
+    state_root="/app/customer"
+  fi
+  if [[ -z "$state_root" ]]; then
+    echo "ERROR: CUSTOMER_HOME is not set, so there is nowhere to keep the Whisper model." >&2
+    echo "Set CUSTOMER_HOME, or set WHISPER_MODEL_PATH to a ggml model file." >&2
+    exit 1
+  fi
+  MODEL="$state_root/state/whisper/ggml-small.bin"
+  AUTO_DOWNLOAD=1
+fi
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+# Runs in a subshell so the lock fd closes before ffmpeg and whisper-cli start;
+# otherwise every later note would queue behind the lock while one transcribes.
+download_model() (
+  dir="$(dirname "$MODEL")"
+  part="$MODEL.part"
+  mkdir -p "$dir"
+  exec 9>"$dir/.download.lock"
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "ERROR: flock not found; cannot download the Whisper model safely." >&2; exit 1
+  fi
+  if ! flock -w 1800 9; then
+    echo "ERROR: timed out waiting for another Whisper model download to finish" >&2
+    exit 1
+  fi
+  if [[ -f "$MODEL" ]]; then
+    exit 0
+  fi
+  trap 'rm -f "$part"' EXIT
+  echo "Whisper model not found at $MODEL; downloading it once (about 470 MB)..." >&2
+  if ! curl -fsSL --retry 3 --connect-timeout 30 -o "$part" "$MODEL_URL"; then
+    echo "ERROR: Whisper model download failed from $MODEL_URL" >&2
+    exit 1
+  fi
+  got="$(sha256_of "$part")"
+  if [[ "$got" != "$MODEL_SHA256" ]]; then
+    echo "ERROR: Whisper model checksum mismatch (expected $MODEL_SHA256, got $got); download deleted" >&2
+    exit 1
+  fi
+  chmod 0644 "$part"
+  mv -f "$part" "$MODEL"
+  trap - EXIT
+  echo "Whisper model saved to $MODEL" >&2
+)
 
 if [[ ! -f "$MODEL" ]]; then
-  echo "ERROR: Whisper model not found at $MODEL" >&2
-  echo "Set WHISPER_MODEL_PATH to your local install path, or install whisper.cpp:" >&2
-  echo "  macOS: brew install whisper-cpp && brew install whisper-cpp-models" >&2
-  echo "  Linux: see https://github.com/ggerganov/whisper.cpp" >&2
-  exit 1
+  if (( AUTO_DOWNLOAD )); then
+    download_model
+  else
+    echo "ERROR: Whisper model not found at $MODEL" >&2
+    echo "Set WHISPER_MODEL_PATH to your local install path, or install whisper.cpp:" >&2
+    echo "  macOS: brew install whisper-cpp && brew install whisper-cpp-models" >&2
+    echo "  Linux: unset WHISPER_MODEL_PATH and the model downloads on first use" >&2
+    exit 1
+  fi
 fi
 
 if ! command -v "$WHISPER" >/dev/null 2>&1; then
@@ -36,13 +113,13 @@ if ! command -v "$WHISPER" >/dev/null 2>&1; then
 fi
 
 if ! command -v ffmpeg >/dev/null 2>&1; then
-  echo "ERROR: ffmpeg required for non-WAV inputs" >&2
+  echo "ERROR: ffmpeg required to convert audio to 16kHz WAV" >&2
   exit 1
 fi
 
-# whisper-cli only reliably reads WAV — convert with ffmpeg
+# whisper-cli only reliably reads WAV - convert with ffmpeg
 WAV_FILE="$(mktemp /tmp/whisper-XXXXXX.wav)"
-trap 'rm -f "$WAV_FILE"' EXIT
+trap 'rm -f "$WAV_FILE" "${WAV_FILE%.wav}.txt"' EXIT
 
 ffmpeg -y -i "$INPUT" -ar 16000 -ac 1 -c:a pcm_s16le "$WAV_FILE" 2>/dev/null
 
@@ -53,6 +130,5 @@ ffmpeg -y -i "$INPUT" -ar 16000 -ac 1 -c:a pcm_s16le "$WAV_FILE" 2>/dev/null
   --output-txt \
   -of "${WAV_FILE%.wav}" 2>/dev/null
 
-# whisper-cli writes <basename>.txt next to the WAV; print + clean
+# whisper-cli writes <basename>.txt next to the WAV
 cat "${WAV_FILE%.wav}.txt"
-rm -f "${WAV_FILE%.wav}.txt"

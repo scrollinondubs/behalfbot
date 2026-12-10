@@ -84,6 +84,8 @@ on:
       - 'chassis/scripts/test-alert-transport.sh'
       - 'chassis/scripts/encrypted-s3-upload.sh'
       - 'chassis/scripts/test-encrypted-s3-upload-lock.sh'
+      - 'chassis/scripts/transcribe-voice.sh'
+      - 'chassis/scripts/test-transcribe-voice.sh'
       - 'chassis/scripts/operator-say.sh'
       - 'chassis/scripts/operator-inbox-done.sh'
       - 'chassis/scripts/gather-operator-inbox.sh'
@@ -181,6 +183,8 @@ on:
       - 'chassis/scripts/test-alert-transport.sh'
       - 'chassis/scripts/encrypted-s3-upload.sh'
       - 'chassis/scripts/test-encrypted-s3-upload-lock.sh'
+      - 'chassis/scripts/transcribe-voice.sh'
+      - 'chassis/scripts/test-transcribe-voice.sh'
       - 'chassis/scripts/operator-say.sh'
       - 'chassis/scripts/operator-inbox-done.sh'
       - 'chassis/scripts/gather-operator-inbox.sh'
@@ -268,6 +272,18 @@ jobs:
       - uses: actions/checkout@v4
       # Stubs aws and age on PATH; no AWS account or network.
       - run: bash chassis/scripts/test-encrypted-s3-upload-lock.sh
+
+  transcribe-voice:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Voice notes failed on every Linux install because the model path
+      # defaulted to Homebrew. Stubs curl, whisper-cli, ffmpeg and sha256sum:
+      # proves the first-use download lands on the customer volume, a bad
+      # checksum is refused and deleted, an existing model and an explicit
+      # WHISPER_MODEL_PATH are never re-downloaded, and two notes at once
+      # download once. Needs flock, so Linux only.
+      - run: bash chassis/scripts/test-transcribe-voice.sh
 
   chassis-update-health:
     runs-on: ubuntu-latest
