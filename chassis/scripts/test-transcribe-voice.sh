@@ -56,6 +56,8 @@ while [[ $# -gt 0 ]]; do
 done
 echo "$m" >> "$STUB_LOG_DIR/whisper.log"
 [[ -f "$m" ]] || exit 3
+# The real binary echoes the transcript on stdout too.
+echo "hello from the stub"
 echo "hello from the stub" > "$of.txt"
 EOF
 cat > "$T/bin/ffmpeg" <<'EOF'

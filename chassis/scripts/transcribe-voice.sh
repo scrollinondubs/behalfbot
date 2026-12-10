@@ -128,7 +128,8 @@ ffmpeg -y -i "$INPUT" -ar 16000 -ac 1 -c:a pcm_s16le "$WAV_FILE" 2>/dev/null
   -f "$WAV_FILE" \
   -nt \
   --output-txt \
-  -of "${WAV_FILE%.wav}" 2>/dev/null
+  -of "${WAV_FILE%.wav}" >/dev/null 2>/dev/null
 
-# whisper-cli writes <basename>.txt next to the WAV
+# whisper-cli also echoes the transcript on stdout; the .txt is the one copy
+# we print, so a note is never returned twice.
 cat "${WAV_FILE%.wav}.txt"
