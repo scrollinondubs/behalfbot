@@ -98,12 +98,14 @@ def validate_criteria(raw: dict) -> dict:
 
     {"id_property": "zone_id",
      "rules":   [{"key", "label", "property", "op", "value", "enabled", "missing": "fail"|"pass",
-                  "group": "exclusion"|"limit"}],
+                  "group": "exclusion"|"limit"|"listing"}],
      "weights": [{"key", "label", "property", "weight"}],
      "regions": {"property", "label_property", "include": [...]}}   optional
 
     A rule says what a passing zone must satisfy. "missing" decides a zone that
-    lacks the property. An empty region include list means every region.
+    lacks the property. A "listing" rule tests the listing itself instead
+    (price_eur, area_m2), e.g. a price cap; a listing that fails one never
+    alerts. An empty region include list means every region.
     """
     if not isinstance(raw, dict):
         raise RealEstateError("criteria must be a JSON object")
@@ -127,7 +129,7 @@ def validate_criteria(raw: dict) -> dict:
             "property": _prop(r.get("property"), f"rule {key} property"), "op": op, "value": value,
             "enabled": bool(r.get("enabled", True)),
             "missing": "pass" if r.get("missing") == "pass" else "fail",
-            "group": "limit" if r.get("group") == "limit" else "exclusion",
+            "group": r.get("group") if r.get("group") in ("limit", "listing") else "exclusion",
         })
     if len(rules) > MAX_RULES:
         raise RealEstateError(f"at most {MAX_RULES} rules")
@@ -289,6 +291,8 @@ def score_zones(zones: list[Zone], criteria: dict) -> list[dict]:
     for z in zones:
         reasons = []
         for r in criteria["rules"]:
+            if r["group"] == "listing":
+                continue
             if r["enabled"] and not _rule_passes(r, z.props):
                 got = z.props.get(r["property"])
                 reasons.append(f"{r['label']}: {'missing' if got in (None, '') else _fmt(got)}")
@@ -383,15 +387,24 @@ def load_listings(home: Path, rel: str) -> tuple[list[dict], int]:
     return out, dropped
 
 
-def match(listings: list[dict], zones: list[Zone], scored: list[dict]) -> list[dict]:
+def match(listings: list[dict], zones: list[Zone], scored: list[dict],
+          criteria: dict | None = None) -> list[dict]:
     """Each listing gains `match`: inside (its point is in a passing zone),
     approximate (an approximate pin whose hinted zone passes; the ad may lie
-    anywhere in a search area larger than the zone) or outside, plus `zone`."""
+    anywhere in a search area larger than the zone) or outside, plus `zone`.
+    A listing that fails an enabled "listing" rule is outside whatever its
+    zone, with the reason in `filtered`."""
     passing = {s["id"] for s in scored if s["passes"]}
     by_id = {z.id: z for z in zones}
+    lrules = [r for r in (criteria or {}).get("rules") or [] if r["group"] == "listing" and r["enabled"]]
     out = []
     for item in listings:
-        row = dict(item, match="outside", zone=None)
+        row = dict(item, match="outside", zone=None, filtered=None)
+        failed = [r for r in lrules if not _rule_passes(r, item)]
+        if failed:
+            r = failed[0]
+            got = item.get(r["property"])
+            row["filtered"] = f"{r['label']}: {'missing' if got in (None, '') else _fmt(got)}"
         if item["approximate"]:
             if item["zone_hint"] in by_id:
                 row["zone"] = item["zone_hint"]
@@ -403,6 +416,8 @@ def match(listings: list[dict], zones: list[Zone], scored: list[dict]) -> list[d
             row["zone"] = (good or hits or [None])[0]
             if good:
                 row["match"] = "inside"
+        if failed:
+            row["match"] = "outside"
         out.append(row)
     return out
 
@@ -442,7 +457,8 @@ def view_data(rec: dict, home: Path) -> dict:
     zones = load_zones(home, params["zones_path"], criteria["id_property"])
     scored = score_zones(zones, criteria)
     listings, dropped = load_listings(home, params["listings_path"])
-    return {"zones": zones, "scored": scored, "listings": match(listings, zones, scored), "dropped": dropped}
+    return {"zones": zones, "scored": scored, "listings": match(listings, zones, scored, criteria),
+            "dropped": dropped}
 
 
 def observe(rec: dict, home: Path) -> Result:
