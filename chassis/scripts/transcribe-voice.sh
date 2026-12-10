@@ -78,20 +78,26 @@ download_model() (
   if [[ -f "$MODEL" ]]; then
     exit 0
   fi
-  trap 'rm -f "$part"' EXIT
-  echo "Whisper model not found at $MODEL; downloading it once (about 470 MB)..." >&2
-  if ! curl -fsSL --retry 3 --connect-timeout 30 -o "$part" "$MODEL_URL"; then
-    echo "ERROR: Whisper model download failed from $MODEL_URL" >&2
+  # The .part is kept when curl fails or the caller kills this run (the
+  # agent's Bash tool times out at 2 minutes by default), and `-C -` resumes
+  # it next time. It is only ever trusted after the checksum below.
+  if [[ -s "$part" ]]; then
+    echo "Resuming the Whisper model download at $part..." >&2
+  else
+    echo "Whisper model not found at $MODEL; downloading it once (about 470 MB)..." >&2
+  fi
+  if ! curl -fsSL -C - --retry 3 --connect-timeout 30 -o "$part" "$MODEL_URL"; then
+    echo "ERROR: Whisper model download failed from $MODEL_URL; the next run resumes it" >&2
     exit 1
   fi
   got="$(sha256_of "$part")"
   if [[ "$got" != "$MODEL_SHA256" ]]; then
+    rm -f "$part"
     echo "ERROR: Whisper model checksum mismatch (expected $MODEL_SHA256, got $got); download deleted" >&2
     exit 1
   fi
   chmod 0644 "$part"
   mv -f "$part" "$MODEL"
-  trap - EXIT
   echo "Whisper model saved to $MODEL" >&2
 )
 
@@ -126,12 +132,25 @@ trap 'rm -f "$WAV_FILE" "${WAV_FILE%.wav}.txt"' EXIT
 
 ffmpeg -y -i "$INPUT" -ar 16000 -ac 1 -c:a pcm_s16le "$WAV_FILE" 2>/dev/null
 
+rc=0
 "$WHISPER" \
   -m "$MODEL" \
   -f "$WAV_FILE" \
   -nt \
   --output-txt \
-  -of "${WAV_FILE%.wav}" >/dev/null 2>/dev/null
+  -of "${WAV_FILE%.wav}" >/dev/null 2>/dev/null || rc=$?
+if (( rc == 132 )); then
+  if [[ "$(uname -m)" == "x86_64" ]]; then
+    echo "ERROR: whisper-cli crashed with an illegal instruction: this CPU lacks AVX2, which the chassis image's whisper-cli build requires (x86-64-v3)." >&2
+  else
+    echo "ERROR: whisper-cli crashed with an illegal instruction: it was built for a newer CPU than this one." >&2
+  fi
+  echo "Install a whisper-cli built on this machine and set WHISPER_CLI to it." >&2
+  exit 1
+elif (( rc != 0 )); then
+  echo "ERROR: whisper-cli failed (exit $rc)" >&2
+  exit 1
+fi
 
 # whisper-cli also echoes the transcript on stdout; the .txt is the one copy
 # we print, so a note is never returned twice.

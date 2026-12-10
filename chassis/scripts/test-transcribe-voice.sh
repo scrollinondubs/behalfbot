@@ -24,13 +24,16 @@ mkdir -p "$T/bin"
 echo "fake audio" > "$T/note.ogg"
 
 # curl: logs its URL, writes $CURL_BODY to the -o file, optionally sleeps
-# (to widen the race window) or fails.
+# (to widen the race window), fails, or writes 5 bytes and hangs (to be
+# killed). With `-C -` it resumes like the real one: appends the rest of the
+# body after the bytes already in the file, and logs the offset.
 cat > "$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
-out=""; url=""
+out=""; url=""; resume=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
+    -C) resume=1; shift 2 ;;
     --retry|--connect-timeout) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
@@ -38,8 +41,18 @@ while [[ $# -gt 0 ]]; do
 done
 echo "$url" >> "$STUB_LOG_DIR/curl.log"
 [[ "${CURL_FAIL:-0}" == "1" ]] && exit 22
+if [[ "${CURL_HANG:-0}" == "1" ]]; then
+  printf '%s' "${CURL_BODY:0:5}" > "$out"
+  sleep 60
+fi
 sleep "${CURL_SLEEP:-0}"
-printf '%s' "$CURL_BODY" > "$out"
+if (( resume )) && [[ -f "$out" ]]; then
+  have=$(wc -c < "$out" | tr -d ' ')
+  echo "$have" >> "$STUB_LOG_DIR/resume.log"
+  printf '%s' "${CURL_BODY:$have}" >> "$out"
+else
+  printf '%s' "$CURL_BODY" > "$out"
+fi
 EOF
 # sha256sum: reports the pinned hash for the stand-in model body only, so the
 # script's own comparison against its pinned value is what gets exercised.
@@ -56,6 +69,7 @@ while [[ $# -gt 0 ]]; do
 done
 echo "$m" >> "$STUB_LOG_DIR/whisper.log"
 [[ -f "$m" ]] || exit 3
+[[ "${WHISPER_SIGILL:-0}" == "1" ]] && kill -ILL $$
 # The real binary echoes the transcript on stdout too.
 echo "hello from the stub"
 echo "hello from the stub" > "$of.txt"
@@ -67,7 +81,7 @@ for last; do :; done
 EOF
 cat > "$T/bin/uname" <<'EOF'
 #!/usr/bin/env bash
-echo "${STUB_UNAME:-Linux}"
+if [[ "${1:-}" == "-m" ]]; then echo "${STUB_ARCH:-x86_64}"; else echo "${STUB_UNAME:-Linux}"; fi
 EOF
 chmod +x "$T/bin/"*
 
@@ -78,11 +92,11 @@ fails=0
 check() { if eval "$2"; then echo "ok   - $1"; else echo "FAIL - $1"; fails=$((fails + 1)); fi; }
 
 reset() {
-  rm -rf "$T/cust" "$T/curl.log" "$T/whisper.log"
+  rm -rf "$T/cust" "$T/curl.log" "$T/whisper.log" "$T/resume.log"
   mkdir -p "$T/cust"
   : > "$T/curl.log"; : > "$T/whisper.log"
   export CUSTOMER_HOME="$T/cust"
-  unset WHISPER_MODEL_PATH WHISPER_CLI CURL_FAIL CURL_SLEEP STUB_UNAME CHASSIS_HOME
+  unset WHISPER_MODEL_PATH WHISPER_CLI CURL_FAIL CURL_SLEEP CURL_HANG WHISPER_SIGILL STUB_UNAME STUB_ARCH CHASSIS_HOME
   export CURL_BODY="GOOD-MODEL"
 }
 run() { RC=0; OUT="$(bash "$SCRIPT" "$T/note.ogg" 2>"$T/err")" || RC=$?; }
@@ -170,6 +184,50 @@ wait
 check "concurrent: both exit 0" '[[ "$(cat "$T/rc1")" == 0 && "$(cat "$T/rc2")" == 0 ]]'
 check "concurrent: exactly one download" '[[ $(curl_calls) == 1 ]]'
 check "concurrent: both transcribed" '[[ "$(cat "$T/out1")" == "hello from the stub" && "$(cat "$T/out2")" == "hello from the stub" ]]'
+
+# 9. Killed mid-download (the agent's Bash tool times out): no model, the
+# lock is free, and the next note resumes the .part instead of restarting.
+reset
+export CURL_HANG=1
+setsid bash "$SCRIPT" "$T/note.ogg" >/dev/null 2>&1 &
+pid=$!
+for _ in $(seq 1 100); do [[ -s "$T/cust/$MODEL_REL.part" ]] && break; sleep 0.1; done
+kill -9 -- -"$pid" 2>/dev/null || kill -9 "$pid"
+wait "$pid" 2>/dev/null || true
+unset CURL_HANG
+check "killed: no model" '[[ ! -e "$T/cust/$MODEL_REL" ]]'
+check "killed: partial kept for resume" '[[ "$(cat "$T/cust/$MODEL_REL.part")" == "GOOD-" ]]'
+check "killed: lock released" 'flock -n "$T/cust/state/whisper/.download.lock" true'
+run
+check "resume: exit 0" '[[ $RC == 0 ]]'
+check "resume: continued from byte 5" '[[ "$(cat "$T/resume.log")" == 5 ]]'
+check "resume: model complete" '[[ "$(cat "$T/cust/$MODEL_REL")" == "GOOD-MODEL" ]]'
+check "resume: no .part left" '[[ ! -e "$T/cust/$MODEL_REL.part" ]]'
+check "resume: transcript" '[[ "$OUT" == "hello from the stub" ]]'
+
+# 10. A corrupt .part resumes into a checksum failure, is deleted, and the
+# next note downloads clean.
+reset
+mkdir -p "$T/cust/state/whisper"
+printf 'XXXXX' > "$T/cust/$MODEL_REL.part"
+run
+check "corrupt part: refused" '[[ $RC != 0 ]] && grep -q "checksum mismatch" "$T/err"'
+check "corrupt part: deleted" '[[ ! -e "$T/cust/$MODEL_REL.part" && ! -e "$T/cust/$MODEL_REL" ]]'
+run
+check "corrupt part: next run downloads clean" '[[ $RC == 0 && "$(cat "$T/cust/$MODEL_REL")" == "GOOD-MODEL" ]]'
+
+# 11. whisper-cli dies with SIGILL (no AVX2): a readable message, not exit 132.
+reset
+mkdir -p "$T/cust/state/whisper"
+printf 'GOOD-MODEL' > "$T/cust/$MODEL_REL"
+export WHISPER_SIGILL=1
+run
+check "sigill: non-zero exit" '[[ $RC != 0 ]]'
+check "sigill: says the CPU lacks AVX2" 'grep -q "this CPU lacks AVX2" "$T/err"'
+check "sigill: stdout empty" '[[ -z "$OUT" ]]'
+export STUB_ARCH=aarch64
+run
+check "sigill on arm64: no AVX2 claim" '[[ $RC != 0 ]] && grep -q "illegal instruction" "$T/err" && ! grep -q AVX2 "$T/err"'
 
 # 8. No CUSTOMER_HOME on Linux outside the container: clear error, no download.
 reset
