@@ -121,7 +121,7 @@ Chassis scripts are called as `${CHASSIS_ROOT:-{{CHASSIS_DIR}}}/scripts/<script>
 When a Discord message has an audio attachment (content type `audio/`), it's a voice note:
 
 1. Download the attachment via `download_attachment`
-2. Transcribe via `bash "${CHASSIS_ROOT:-{{CHASSIS_DIR}}}/scripts/transcribe-voice.sh" <file>`
+2. Transcribe via `bash "${CHASSIS_ROOT:-{{CHASSIS_DIR}}}/scripts/transcribe-voice.sh" <file>`, with the Bash tool `timeout` set to `600000`. The first note on a Linux install downloads the Whisper model (about 470 MB), which takes longer than the default 2 minutes. If a run is cut off anyway, run it again: it resumes the download.
 3. Treat the transcription as the user's typed message — execute the task, don't echo back
 4. React with 🎧 to acknowledge receipt
 5. **Voice reply only when explicitly asked** ("read it back", "voice reply", "audio"). Default reply is text. When generating, use `bash "${CHASSIS_ROOT:-{{CHASSIS_DIR}}}/scripts/text-to-speech.sh" "<text>"` and attach the MP3 alongside the text reply
