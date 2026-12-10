@@ -207,6 +207,32 @@ class Listings(Case):
                                "approx": ("approximate", "near"), "approx-far": ("outside", "far")})
 
 
+    def test_listing_price_cap_filters_alerts_and_is_editable(self) -> None:
+        crit = json.loads(json.dumps(CRITERIA))
+        crit["rules"].append({"key": "max_price", "label": "Max price (EUR)", "property": "price_eur",
+                              "op": "<=", "value": 150000, "missing": "pass", "group": "listing"})
+        tid = self.add(criteria=crit)
+        self.write_listings([listing("cheap", 0.5, 0.5, price_eur=120000),
+                             listing("dear", 0.5, 0.6, price_eur=240000),
+                             listing("unpriced", 0.5, 0.7, price_eur=None)])
+        self.run_at()
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("/ad/cheap", self.sent[0])
+        self.assertIn("/ad/unpriced", self.sent[0])
+        self.assertNotIn("/ad/dear", self.sent[0])
+        rows = re_.view_data(self.store.read()[tid], self.home)["listings"]
+        dear = next(r for r in rows if r["id"] == "dear")
+        self.assertEqual((dear["match"], dear["zone"], dear["filtered"]), ("outside", "near", "Max price (EUR): 240000"))
+        # A listing rule never fails a zone.
+        self.assertTrue(next(s for s in re_.score_zones(self.zones(), re_.validate_criteria(crit)) if s["id"] == "near")["passes"])
+        # Raising the cap from the form lets the dear one through.
+        tw.update_criteria(self.store, tid, {"rule_max_drive_enabled": "1", "rule_min_size_enabled": "1",
+                                             "rule_fire_enabled": "1", "rule_max_price_enabled": "1",
+                                             "rule_max_price_value": "250000"}, now=T0)
+        self.run_at(1)
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("/ad/dear", self.sent[1])
+
 class Alerting(Case):
     def test_new_listing_in_a_passing_zone_alerts_once(self) -> None:
         tid = self.add()

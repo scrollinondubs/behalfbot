@@ -55,7 +55,7 @@
 
   <section class="panel re-form">
     <form method="post" action="{{ prefix }}/{{ rec.id }}/criteria">
-      {% for group, title in [("exclusion", "Hard exclusions"), ("limit", "Limits")] %}
+      {% for group, title in [("exclusion", "Hard exclusions"), ("limit", "Limits"), ("listing", "Listing filters")] %}
       {% set rules = criteria.rules | selectattr("group", "equalto", group) | list %}
       {% if rules %}
       <h3>{{ title }}</h3>
@@ -139,6 +139,7 @@
     const t = el('table');
     row(t, 'Price', eur(l.price_eur));
     row(t, 'Size', m2(l.area_m2));
+    if (l.filtered) row(t, 'Filtered', l.filtered);
     row(t, 'Where', l.match === 'inside' ? 'inside passing zone ' + l.zone
       : l.match === 'approximate' ? 'approximate pin, search area around ' + l.zone
       : (l.zone ? 'in failing zone ' + l.zone : 'outside every zone'));

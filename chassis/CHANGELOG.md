@@ -18,6 +18,10 @@ Semver:
 
 ## Unreleased
 
+### Added
+
+- **Realestate TripWires: listing filters, e.g. a price cap.** Criteria rules tested only zone properties, so there was no way to say "only listings up to EUR 150k". A rule with `"group": "listing"` now tests the listing itself (`price_eur`, `area_m2`): a listing that fails an enabled one never alerts, shows grey on the map with the reason under "Filtered", and never fails a zone. The map tab's criteria form shows them under "Listing filters", editable like any other rule. Test: `chassis/scripts/tests/test_realestate.py`. **Existing installs:** add a listing rule to the seed and re-run `tripwire.py add-realestate --seed ...`, or edit the record.
+
 ### Fixed
 
 - **`behalfbot-finish`: fixes from the first sealed install (behalfbot#366).** The finisher now starts the dispatcher after bootstrap (`docker compose up -d chassis`, as the bot; behalfbot#365), so heartbeats fire on hand-run installs. It pre-answers Claude Code 2.1.333's "Try the new fullscreen renderer?" dialog (`fullscreenUpsellSeenCount`), which otherwise held the first Discord message. After the post-login restart it reads the session once: a Claude Team or Enterprise seat that blocks channels by org policy now stops the finisher with the fix in plain words, instead of a bot that silently drops every message. When `GITHUB_PAT` is in the customer `.env`, it points the github MCP server at `${GITHUB_PAT}` and enables it, adds `GH_TOKEN=${GITHUB_PAT}` and `GIT_CONFIG_GLOBAL=/app/customer/state/gitconfig`, and writes the agent account's git name and noreply email there (the container's `$HOME` does not survive a restart). `chassis/CLAUDE.md.template` gains a Quality Rules section. Runbook 7.4 makes the customer's own SSH key the default way in (the Hetzner web console would not take a pasted password); homework covers Hetzner verification, Team seats and Discord 2FA. Test: `chassis/scripts/test-behalfbot-finish.sh` (55 checks). **Existing installs:** nothing to do; an install missing the dispatcher runs `docker compose up -d chassis` once.
