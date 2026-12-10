@@ -72,6 +72,24 @@ day and the install is 30-45 minutes. Do it during, and it is an afternoon.
 > are present to re-authenticate those. The always-on host is the one that has to
 > be exempt.
 
+### Managed install on Hetzner: before your slot
+
+Both of these stopped a real install in December 2026 (behalfbot#366):
+
+- **Verify your Hetzner account first.** ID verification is a separate step from
+  signing up. At accounts.hetzner.com, open Profile > Verification and finish it
+  until no dot shows next to it. An unverified account cannot create the server.
+  Servers and API tokens live in a project at console.hetzner.com/projects, not on
+  the accounts page.
+- **Claude Team or Enterprise seat?** If your bot will log in with a company
+  Claude seat rather than your own Pro or Max plan, the organization blocks
+  Discord ("channels") until its Owner turns it on: claude.ai > Admin settings >
+  Claude Code > Channels. Do it before the slot, or the bot will read none of
+  your messages. Its usage also counts against that seat, under your company's
+  terms.
+- **Discord two-factor:** resetting the bot token asks for your Discord
+  authenticator code when two-factor is on. Have your phone to hand.
+
 ## 2. Agent-side accounts
 
 The chassis runs as an agent that is NOT you. That separation is the whole security
