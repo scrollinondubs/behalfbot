@@ -16,8 +16,15 @@ day and the install is 30-45 minutes. Do it during, and it is an afternoon.
 - **80 GB of disk or more** for a baked install (one that builds its own image on
   the chassis base). The images, one rollback, an update's build cache (about 8 GB
   while it runs), Postgres and Vaultwarden share that disk. 40 GB is too small:
-  updates stop building. On Hetzner, take the CX32 class or larger, or attach a
-  volume and keep docker's image storage on it. `bootstrap.sh` warns when the disk is under 80 GB. Details:
+  updates stop building. On Hetzner, the recommended
+  server is a **CX33** (4 vCPU, 8 GB RAM, 80 GB disk, about EUR 9 a month plus VAT,
+  Germany and Finland only). It sells out often. **CPX32** (4 vCPU, 8 GB RAM, 160 GB
+  disk) is the fallback, at about EUR 36 a month (checked 2026-12-03 on a third-party
+  price list, so check the console). A **CX23** (4 GB RAM, 40 GB disk) is too small.
+  When you rescale a server, pick the option that also upgrades the disk: rescaling
+  CPU and RAM only keeps the old disk, which is how one install stayed at 40 GB
+  after moving to CPX32 and reached 99% full. A disk upgrade cannot be undone.
+  Alternatively attach a volume and keep docker's image storage on it. `bootstrap.sh` warns when the disk is under 80 GB. Details:
   `docs/containerization.md`, "Updating a baked install".
 - Docker + Docker Compose installed and working as your user, not just as root.
 - Tailscale installed, node joined, shared with whoever is helping you install.
