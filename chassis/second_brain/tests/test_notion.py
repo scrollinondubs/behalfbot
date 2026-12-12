@@ -33,12 +33,11 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from chassis.second_brain import notion as notion_mod  # noqa: E402
 from chassis.second_brain.notion import (  # noqa: E402
+    NotionDatabase,
     NotionError,
     NotionNotes,
-    NotionPartialWriteError,
     _blocks_to_markdown,
-    _chunk_blocks,
-    _markdown_to_blocks,
+    _strip_title_heading,
 )
 
 TOKEN = "ntn_test_token_not_real"
@@ -101,10 +100,40 @@ class TestCreateDoc(NotionNotesTestCase):
         title = self.last[3]["properties"]["title"][0]["text"]["content"]
         self.assertEqual(len(title), 200)
 
-    def test_blank_lines_do_not_become_blocks(self):
+    def test_body_goes_to_notion_as_native_markdown(self):
+        # behalfbot#373: the body used to become one literal paragraph per
+        # line, so `#`, `- ` and `**` showed up as text. Notion parses it now.
         self.response = {"id": "x"}
-        self.notes.create_doc("", "T", "one\n\n\ntwo\n")
-        self.assertEqual(len(self.last[3]["children"]), 2)
+        body = "## Immediate\n\n- one\n- two\n\n1. first\n\n- [ ] todo\n\n**Date:** _hint_\n"
+        self.notes.create_doc("", "Priorities", body)
+        payload = self.last[3]
+        self.assertEqual(payload["markdown"], body)
+        self.assertEqual(payload["markdown_version"], "v2")
+        self.assertNotIn("children", payload)
+
+    def test_leading_title_heading_is_stripped(self):
+        self.response = {"id": "x"}
+        self.notes.create_doc("", "Priorities", "# Priorities\n\n## Immediate\n")
+        self.assertEqual(self.last[3]["markdown"], "## Immediate\n")
+
+    def test_empty_body_sends_no_markdown_fields(self):
+        # markdown_version without markdown is a 400 from Notion.
+        self.response = {"id": "x"}
+        self.notes.create_doc("", "T", "\n\n")
+        self.assertNotIn("markdown", self.last[3])
+        self.assertNotIn("markdown_version", self.last[3])
+
+    def test_body_that_is_only_the_title_heading_sends_no_markdown(self):
+        self.response = {"id": "x"}
+        self.notes.create_doc("", "Areas", "# Areas\n")
+        self.assertNotIn("markdown", self.last[3])
+
+    def test_large_body_is_one_request(self):
+        # The 100-children cap was a blocks-API limit; the markdown create
+        # takes the whole body at once.
+        self.response = {"id": "page-1"}
+        self.notes.create_doc("", "T", "\n\n".join(f"line {i}" for i in range(250)))
+        self.assertEqual(len(self.calls), 1)
 
     def test_missing_id_in_response_returns_empty_string(self):
         # The adapter uses .get("id", ""). Assert that stays true - a silent ""
@@ -113,144 +142,52 @@ class TestCreateDoc(NotionNotesTestCase):
         self.assertEqual(self.notes.create_doc("", "T", "b"), "")
 
 
-class TestChunkedCreate(NotionNotesTestCase):
-    """THE Phase 1 bug: Notion caps block children at 100 per request, and an
-    unchunked briefing-sized create_doc was an opaque HTTP 400. These tests
-    assert the >100-block path explicitly."""
+class TestStripTitleHeading(unittest.TestCase):
+    def test_matching_h1_removed(self):
+        self.assertEqual(_strip_title_heading("# _MAP\n\nbody\n", "_MAP"), "body\n")
 
-    def test_create_over_100_blocks_chunks_into_create_plus_appends(self):
-        self.response = {"id": "page-1"}
-        body = "\n".join(f"line {i}" for i in range(250))
-        new_id = self.notes.create_doc("", "Morning Briefing", body)
+    def test_leading_blank_lines_before_h1_tolerated(self):
+        self.assertEqual(_strip_title_heading("\n\n# T\nbody", "T"), "body")
 
-        self.assertEqual(new_id, "page-1")
-        self.assertEqual(len(self.calls), 3)
+    def test_different_h1_left_alone(self):
+        body = "# Something else\n\nbody"
+        self.assertEqual(_strip_title_heading(body, "T"), body)
 
-        _, method, path, payload = self.calls[0]
-        self.assertEqual((method, path), ("POST", "/pages"))
-        self.assertEqual(len(payload["children"]), 100)
-        first_text = payload["children"][0]["paragraph"]["rich_text"][0]["text"]["content"]
-        self.assertEqual(first_text, "line 0")
+    def test_h2_with_title_text_left_alone(self):
+        body = "## T\n\nbody"
+        self.assertEqual(_strip_title_heading(body, "T"), body)
 
-        _, method, path, payload = self.calls[1]
-        self.assertEqual((method, path), ("PATCH", "/blocks/page-1/children"))
-        self.assertEqual(len(payload["children"]), 100)
-        self.assertEqual(
-            payload["children"][0]["paragraph"]["rich_text"][0]["text"]["content"],
-            "line 100",
-        )
-
-        _, method, path, payload = self.calls[2]
-        self.assertEqual((method, path), ("PATCH", "/blocks/page-1/children"))
-        self.assertEqual(len(payload["children"]), 50)
-        self.assertEqual(
-            payload["children"][-1]["paragraph"]["rich_text"][0]["text"]["content"],
-            "line 249",
-        )
-
-    def test_create_exactly_100_blocks_is_a_single_request(self):
-        self.response = {"id": "page-1"}
-        self.notes.create_doc("", "T", "\n".join(f"l{i}" for i in range(100)))
-        self.assertEqual(len(self.calls), 1)
-
-    def test_create_101_blocks_appends_one_chunk_of_one(self):
-        self.response = {"id": "page-1"}
-        self.notes.create_doc("", "T", "\n".join(f"l{i}" for i in range(101)))
-        self.assertEqual(len(self.calls), 2)
-        self.assertEqual(len(self.calls[1][3]["children"]), 1)
-
-    def test_no_block_ever_exceeds_100_children_per_request(self):
-        self.response = {"id": "page-1"}
-        self.notes.create_doc("", "T", "\n".join(f"l{i}" for i in range(731)))
-        for _, _, _, payload in self.calls:
-            self.assertLessEqual(len(payload["children"]), 100)
-
-    def test_partial_create_failure_reports_progress_and_page_id(self):
-        # Create succeeds, first append succeeds, second append blows up. The
-        # page now holds 2 of 3 chunks - the error must say so, or a retry is
-        # blind and either duplicates content or deletes good data.
-        responses = iter(
-            [
-                {"id": "page-1"},
-                {},
-                NotionError("Notion PATCH /blocks/page-1/children → HTTP 500: boom"),
-            ]
-        )
-
-        def scripted(token, method, path, payload=None):
-            self.calls.append((token, method, path, payload))
-            step = next(responses)
-            if isinstance(step, Exception):
-                raise step
-            return step
-
-        with mock.patch.object(notion_mod, "_request", side_effect=scripted):
-            with self.assertRaises(NotionPartialWriteError) as ctx:
-                self.notes.create_doc("", "T", "\n".join(f"l{i}" for i in range(250)))
-
-        exc = ctx.exception
-        self.assertEqual(exc.doc_id, "page-1")
-        self.assertEqual(exc.chunks_written, 2)
-        self.assertEqual(exc.chunks_total, 3)
-        self.assertIn("2 of 3", str(exc))
-        self.assertIn("page-1", str(exc))
-        self.assertIsInstance(exc, NotionError)  # callers catching NotionError still see it
-
-
-class TestChunkedAppend(NotionNotesTestCase):
-    def test_append_over_100_blocks_issues_sequential_patches(self):
-        self.notes.append_to_doc("doc-1", "\n".join(f"line {i}" for i in range(250)))
-        self.assertEqual(len(self.calls), 3)
-        for _, method, path, payload in self.calls:
-            self.assertEqual((method, path), ("PATCH", "/blocks/doc-1/children"))
-            self.assertLessEqual(len(payload["children"]), 100)
-        # Order preserved - chunk boundaries must not scramble the document.
-        self.assertEqual(
-            self.calls[2][3]["children"][-1]["paragraph"]["rich_text"][0]["text"]["content"],
-            "line 249",
-        )
-
-    def test_append_blank_content_makes_no_request(self):
-        # Notion 400s on an empty children array; an all-blank append is a no-op.
-        self.notes.append_to_doc("doc-1", "\n\n\n")
-        self.assertEqual(self.calls, [])
-
-    def test_partial_append_failure_reports_progress(self):
-        attempts = {"n": 0}
-
-        def flaky(token, method, path, payload=None):
-            attempts["n"] += 1
-            if attempts["n"] == 2:
-                raise NotionError("HTTP 502")
-            return {}
-
-        with mock.patch.object(notion_mod, "_request", side_effect=flaky):
-            with self.assertRaises(NotionPartialWriteError) as ctx:
-                self.notes.append_to_doc("doc-1", "\n".join(f"l{i}" for i in range(250)))
-
-        self.assertEqual(ctx.exception.chunks_written, 1)
-        self.assertEqual(ctx.exception.chunks_total, 3)
-        self.assertIn("1 of 3", str(ctx.exception))
-
-
-class TestChunkBlocks(unittest.TestCase):
-    def test_empty_list_yields_no_chunks(self):
-        self.assertEqual(_chunk_blocks([]), [])
-
-    def test_chunk_sizes_and_order(self):
-        blocks = [{"i": i} for i in range(205)]
-        chunks = _chunk_blocks(blocks)
-        self.assertEqual([len(c) for c in chunks], [100, 100, 5])
-        self.assertEqual([b["i"] for c in chunks for b in c], list(range(205)))
+    def test_h1_later_in_body_left_alone(self):
+        body = "intro\n\n# T\n"
+        self.assertEqual(_strip_title_heading(body, "T"), body)
 
 
 class TestAppendAndRead(NotionNotesTestCase):
-    def test_append_patches_block_children(self):
-        self.notes.append_to_doc("doc-1", "appended line")
+    def test_append_inserts_markdown_at_end(self):
+        self.notes.append_to_doc("doc-1", "## Added\n\n- item")
         _, method, path, payload = self.last
         self.assertEqual(method, "PATCH")
-        self.assertEqual(path, "/blocks/doc-1/children")
-        self.assertEqual(len(payload["children"]), 1)
+        self.assertEqual(path, "/pages/doc-1/markdown")
+        self.assertEqual(
+            payload,
+            {
+                "markdown_version": "v2",
+                "type": "insert_content",
+                "insert_content": {"content": "## Added\n\n- item", "position": {"type": "end"}},
+            },
+        )
+
+    def test_append_blank_content_makes_no_request(self):
+        self.notes.append_to_doc("doc-1", "\n\n\n")
+        self.assertEqual(self.calls, [])
+
+    def test_append_error_propagates_as_notion_error(self):
+        def fail(token, method, path, payload=None):
+            raise NotionError("Notion PATCH /pages/doc-1/markdown -> HTTP 403: restricted_resource")
+
+        with mock.patch.object(notion_mod, "_request", side_effect=fail):
+            with self.assertRaises(NotionError):
+                self.notes.append_to_doc("doc-1", "x")
 
     def test_read_doc_gets_children_and_returns_markdown(self):
         self.response = {"results": [_para("first"), _para("second")]}
@@ -318,53 +255,14 @@ class TestSearch(NotionNotesTestCase):
         self.assertEqual(len(self.notes.search("q", limit=3)), 3)
 
 
-class TestMarkdownConversion(unittest.TestCase):
-    def test_blank_lines_skipped(self):
-        self.assertEqual(len(_markdown_to_blocks("a\n\n\nb")), 2)
-
-    def test_long_line_splits_into_2000_char_rich_text_parts(self):
-        # Notion caps a single rich_text content field at 2000 chars. A long
-        # line used to be silently truncated there; now it splits into
-        # multiple parts within the same paragraph and nothing is lost.
-        blocks = _markdown_to_blocks("x" * 5000)
-        self.assertEqual(len(blocks), 1)
-        parts = blocks[0]["paragraph"]["rich_text"]
-        self.assertEqual([len(p["text"]["content"]) for p in parts], [2000, 2000, 1000])
-        self.assertEqual("".join(p["text"]["content"] for p in parts), "x" * 5000)
-
-    def test_short_line_stays_a_single_part(self):
-        blocks = _markdown_to_blocks("hello")
-        self.assertEqual(len(blocks[0]["paragraph"]["rich_text"]), 1)
-
-    def test_pathological_line_caps_at_100_parts(self):
-        # Notion also caps rich_text arrays at 100 elements per block. A
-        # 200k+ char single line truncates there rather than 400ing.
-        blocks = _markdown_to_blocks("x" * 300_000)
-        self.assertEqual(len(blocks[0]["paragraph"]["rich_text"]), 100)
-
-    def test_paragraph_roundtrip(self):
-        # _markdown_to_blocks emits text.content; the API echoes plain_text.
-        # Simulate that echo so the round-trip is honest rather than trivially true.
-        blocks = _markdown_to_blocks("hello world")
-        echoed = [
-            {
-                "type": "paragraph",
-                "paragraph": {
-                    "rich_text": [
-                        {"plain_text": b["paragraph"]["rich_text"][0]["text"]["content"]}
-                    ]
-                },
-            }
-            for b in blocks
-        ]
-        self.assertEqual(_blocks_to_markdown(echoed), "hello world")
-
+class TestBlocksToMarkdown(unittest.TestCase):
     def test_headings_render_with_hashes(self):
         blocks = [
             {"type": "heading_1", "heading_1": {"rich_text": [{"plain_text": "Top"}]}},
             {"type": "heading_3", "heading_3": {"rich_text": [{"plain_text": "Deep"}]}},
+            {"type": "heading_4", "heading_4": {"rich_text": [{"plain_text": "Deeper"}]}},
         ]
-        self.assertEqual(_blocks_to_markdown(blocks), "# Top\n### Deep")
+        self.assertEqual(_blocks_to_markdown(blocks), "# Top\n### Deep\n#### Deeper")
 
     def test_list_items_render_with_markers(self):
         blocks = [
@@ -381,6 +279,70 @@ class TestMarkdownConversion(unittest.TestCase):
 
     def test_block_with_no_type_does_not_crash(self):
         self.assertEqual(_blocks_to_markdown([{}]), "")
+
+
+class TestNotionDatabase(unittest.TestCase):
+    """Rows live in a data source since API version 2025-09-03."""
+
+    DB = "db-1111"
+    DS = "ds-2222"
+
+    def setUp(self) -> None:
+        self.calls: list[tuple] = []
+        self.query_results: list[dict] = []
+
+        def fake_request(token, method, path, payload=None):
+            self.calls.append((method, path, payload))
+            if (method, path) == ("GET", f"/databases/{self.DB}"):
+                return {"object": "database", "id": self.DB, "data_sources": [{"id": self.DS, "name": "CRM"}]}
+            if path.endswith("/query"):
+                return {"results": self.query_results}
+            return {"id": "row-new"}
+
+        patcher = mock.patch.object(notion_mod, "_request", side_effect=fake_request)
+        self.addCleanup(patcher.stop)
+        patcher.start()
+        self.db = NotionDatabase(
+            token=TOKEN,
+            databases={"lp_crm": self.DB},
+            natural_keys={"lp_crm": "email"},
+            active_database="lp_crm",
+        )
+
+    def test_query_goes_to_the_data_source(self):
+        self.db.query({"email": "a@example.com"})
+        self.assertEqual(self.calls[0][:2], ("GET", f"/databases/{self.DB}"))
+        method, path, payload = self.calls[1]
+        self.assertEqual((method, path), ("POST", f"/data_sources/{self.DS}/query"))
+        self.assertEqual(payload["filter"], {"property": "email", "rich_text": {"equals": "a@example.com"}})
+
+    def test_data_source_is_looked_up_once(self):
+        self.db.query()
+        self.db.query()
+        lookups = [c for c in self.calls if c[0] == "GET"]
+        self.assertEqual(len(lookups), 1)
+
+    def test_new_row_has_data_source_parent(self):
+        self.db.upsert_row({"email": "new@example.com", "name": "New"})
+        method, path, payload = self.calls[-1]
+        self.assertEqual((method, path), ("POST", "/pages"))
+        self.assertEqual(payload["parent"], {"type": "data_source_id", "data_source_id": self.DS})
+
+    def test_existing_row_is_patched(self):
+        self.query_results = [{"id": "row-1", "properties": {}}]
+        row_id = self.db.upsert_row({"email": "a@example.com", "name": "A"})
+        self.assertEqual(row_id, "row-1")
+        patches = [c for c in self.calls if c[0] == "PATCH"]
+        self.assertEqual({c[1] for c in patches}, {"/pages/row-1"})
+
+    def test_multi_source_database_is_refused(self):
+        def two_sources(token, method, path, payload=None):
+            return {"data_sources": [{"id": "a", "name": "One"}, {"id": "b", "name": "Two"}]}
+
+        with mock.patch.object(notion_mod, "_request", side_effect=two_sources):
+            with self.assertRaises(NotionError) as ctx:
+                self.db.query()
+        self.assertIn("2 data sources", str(ctx.exception))
 
 
 class TestRequestErrorMapping(unittest.TestCase):
@@ -605,18 +567,35 @@ class LiveNotionTestCase(unittest.TestCase):
         self.assertIn("first line", body)
         self.assertIn("second line", body)
 
-    def test_chunked_create_over_100_blocks_live(self):
-        # The Phase 1 bug: >100 blocks in one request was HTTP 400. Prove the
-        # chunked path against the real API and read the whole doc back.
+    def test_markdown_lands_as_real_blocks_live(self):
+        # behalfbot#373: headings and lists must come back as typed blocks,
+        # not as paragraphs holding literal `#` and `- `.
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        body = "\n".join(f"chunk test line {i}" for i in range(120))
-        doc_id = self.notes.create_doc("", f"adapter chunk test {stamp}", body)
+        title = f"adapter markdown test {stamp}"
+        body = f"# {title}\n\n## Section\n\n- bullet one\n- bullet two\n\n1. numbered\n\n**bold** text\n"
+        doc_id = self.notes.create_doc("", title, body)
         self.assertTrue(doc_id, "create_doc returned no page id")
         readback = self.notes.read_doc(doc_id)
-        self.assertIn("chunk test line 0", readback)
-        # read_doc fetches the first 100 blocks only (documented V1 limit), so
-        # assert block 99 rather than 119 - the write itself is what is under test.
-        self.assertIn("chunk test line 99", readback)
+        self.assertIn("## Section", readback)
+        self.assertIn("- bullet one", readback)
+        self.assertIn("1. numbered", readback)
+        self.assertNotIn("**", readback)
+        self.assertNotIn(f"# {title}", readback)
+
+        self.notes.append_to_doc(doc_id, "## Appended\n\n- tail item")
+        readback = self.notes.read_doc(doc_id)
+        self.assertIn("## Appended", readback)
+        self.assertIn("- tail item", readback)
+
+    def test_long_body_create_live(self):
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        body = "\n\n".join(f"long test line {i}" for i in range(120))
+        doc_id = self.notes.create_doc("", f"adapter long test {stamp}", body)
+        self.assertTrue(doc_id, "create_doc returned no page id")
+        readback = self.notes.read_doc(doc_id)
+        self.assertIn("long test line 0", readback)
+        # read_doc fetches the first 100 blocks only (documented V1 limit).
+        self.assertIn("long test line 99", readback)
 
     def test_search_returns_wellformed_hits(self):
         hits = self.notes.search("adapter test", limit=5)

@@ -161,7 +161,7 @@ def check_notion(backend_config: dict[str, Any]) -> tuple[str, str]:
         return "SKIP", "NOTION_API_TOKEN not set"
     req = urllib.request.Request("https://api.notion.com/v1/users/me")
     req.add_header("Authorization", f"Bearer {token}")
-    req.add_header("Notion-Version", "2022-06-28")
+    req.add_header("Notion-Version", "2026-12-01")
     try:
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
             body = json.loads(resp.read().decode("utf-8"))

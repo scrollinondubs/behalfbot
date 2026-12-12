@@ -20,10 +20,17 @@ Per-installer config (chassis.config.yaml):
           lp_crm: email                             # uniqueness key per DB
           startup_pipeline: deal_name
 
-Notion's notes are pages-of-blocks — `create_doc` creates a new child page
-under `notes_root` and seeds its block children from the markdown body.
-`append_to_doc` adds blocks to an existing page. `read_doc` reconstructs
-markdown from the page's block tree.
+Writes go through Notion's native markdown API (Notion-flavored Markdown,
+`markdown_version: "v2"`): `create_doc` creates a child page under
+`notes_root` with the body in `markdown`, and `append_to_doc` inserts markdown
+at the end of a page via `PATCH /pages/{id}/markdown`. Notion does the parsing,
+so headings, lists, to-dos and bold/italic land as real blocks and annotations
+(behalfbot#373). Reads still walk the block tree: `read_doc` reconstructs
+markdown from it, and `read_doc_source` needs the block shape for page ids.
+
+`databases` config holds database ids. Since API version 2025-09-03 rows live
+in a database's data source, so each database id is resolved once to its
+single data source and queries / row creates go to that.
 
 For databases the natural-key map drives `upsert_row` semantics: query by the
 natural-key value, patch if found, create if not.
@@ -46,7 +53,11 @@ from chassis.second_brain.base import (
     SecondBrainAdapter,
 )
 
-NOTION_API_VERSION = "2022-06-28"
+# 2026-12-01 is the version whose markdown endpoints default to Notion-flavored
+# Markdown (v2). Moving here from 2022-06-28 also crossed 2025-09-03 (databases
+# -> data sources) and 2026-03-11 (`archived` -> `in_trash`, unused here).
+NOTION_API_VERSION = "2026-12-01"
+NOTION_MARKDOWN_VERSION = "v2"
 NOTION_API_ROOT = "https://api.notion.com/v1"
 
 # list_recent scans the /search endpoint newest-first until it walks past the
@@ -60,16 +71,6 @@ _LIST_RECENT_SCAN_CAP = 500
 # container; beyond it the listing is truncated in Notion's document order,
 # which is the one case where the title-order guarantee cannot hold.
 _LIST_CHILDREN_SCAN_CAP = 1000
-
-# Notion API hard ceilings (https://developers.notion.com/reference/request-limits):
-# at most 100 block children per create/append request, and at most 2000
-# characters per rich_text content field. Exceeding either is an opaque 400.
-_MAX_BLOCKS_PER_REQUEST = 100
-_MAX_RICH_TEXT_CHARS = 2000
-# A block also caps its rich_text array at 100 elements, so one paragraph tops
-# out at 200_000 chars. Lines beyond that are truncated - a single 200k-char
-# line is a pathological input, not a briefing.
-_MAX_RICH_TEXT_PARTS = 100
 
 # 429 handling: Notion averages ~3 requests/second per integration. Retries
 # are bounded and each sleep is capped so a hostile Retry-After header cannot
@@ -96,32 +97,6 @@ def _parse_notion_ts(raw: str | None) -> datetime | None:
 
 class NotionError(RuntimeError):
     """Raised when Notion API returns a non-2xx response."""
-
-
-class NotionPartialWriteError(NotionError):
-    """A chunked write failed after some chunks already landed.
-
-    Chunked create/append is NOT atomic - Notion has no batch-write
-    transaction, so a failure partway through leaves a half-written page.
-    We deliberately leave the partial content in place rather than trying to
-    roll it back (a rollback delete can itself fail, and for append_to_doc the
-    adapter cannot tell its own blocks from pre-existing ones). The error
-    carries enough state for a non-blind retry: the page id and how many
-    chunks landed out of how many.
-    """
-
-    def __init__(self, doc_id: str, chunks_written: int, chunks_total: int, cause: str) -> None:
-        self.doc_id = doc_id
-        self.chunks_written = chunks_written
-        self.chunks_total = chunks_total
-        super().__init__(
-            f"Notion chunked write to {doc_id} landed {chunks_written} of "
-            f"{chunks_total} chunks (up to {_MAX_BLOCKS_PER_REQUEST} blocks each) "
-            f"before failing: {cause}. The page holds the first {chunks_written} "
-            f"chunks - retry by appending only the remaining content, or delete "
-            f"the page and re-create it. Do not blindly re-send the full body: "
-            f"that duplicates what already landed."
-        )
 
 
 def _retry_after_seconds(exc: urllib.error.HTTPError, attempt: int) -> float:
@@ -184,70 +159,15 @@ def _request(token: str, method: str, path: str, payload: dict[str, Any] | None 
     raise NotionError(f"Notion {method} {path}: retry loop exited without a response")
 
 
-def _markdown_to_blocks(markdown: str) -> list[dict[str, Any]]:
-    """Convert markdown to Notion blocks (line-by-line, paragraph-only).
-
-    V1 deliberately naive — paragraph blocks for every non-empty line. Sufficient
-    for briefings + Pacman proposals, which read fine as flat prose. Heading and
-    list parsing is a follow-up; the current <v1-reference-install> briefings already render as
-    plain prose in SiYuan, so feature-parity is preserved.
-
-    Lines over 2000 chars are split across multiple rich_text parts within the
-    same paragraph (Notion's per-field ceiling) rather than truncated.
-    """
-    blocks: list[dict[str, Any]] = []
-    for line in markdown.splitlines():
-        text = line.rstrip()
-        if not text:
-            continue
-        blocks.append(
-            {
-                "object": "block",
-                "type": "paragraph",
-                "paragraph": {
-                    "rich_text": _split_rich_text(text),
-                },
-            }
-        )
-    return blocks
-
-
-def _split_rich_text(text: str) -> list[dict[str, Any]]:
-    """Split one line into rich_text parts of at most 2000 chars each.
-
-    Notion renders consecutive parts inside one paragraph with no visible
-    seam, so a long line survives intact instead of being truncated at 2000.
-    Capped at 100 parts (Notion's per-block rich_text ceiling); anything
-    beyond 200k chars in a single line is dropped.
-    """
-    parts = [
-        {"type": "text", "text": {"content": text[i : i + _MAX_RICH_TEXT_CHARS]}}
-        for i in range(0, len(text), _MAX_RICH_TEXT_CHARS)
-    ]
-    return parts[:_MAX_RICH_TEXT_PARTS]
-
-
-def _chunk_blocks(blocks: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """Split a block list into request-sized chunks (at most 100 blocks each).
-
-    Notion caps block children at 100 per create/append request; an unchunked
-    briefing-sized document is an opaque HTTP 400.
-    """
-    return [
-        blocks[i : i + _MAX_BLOCKS_PER_REQUEST]
-        for i in range(0, len(blocks), _MAX_BLOCKS_PER_REQUEST)
-    ]
-
-
 def _blocks_to_markdown(blocks: list[dict[str, Any]]) -> str:
-    """Reconstruct markdown from Notion block children. Inverse of `_markdown_to_blocks` for paragraphs."""
+    """Reconstruct markdown from Notion block children (plain text, no annotations)."""
     lines: list[str] = []
     for block in blocks:
         block_type = block.get("type")
         if block_type == "paragraph":
             rich_text = block.get("paragraph", {}).get("rich_text", [])
             lines.append("".join(part.get("plain_text", "") for part in rich_text))
-        elif block_type in ("heading_1", "heading_2", "heading_3"):
+        elif block_type in ("heading_1", "heading_2", "heading_3", "heading_4"):
             level = int(block_type[-1])
             rich_text = block.get(block_type, {}).get("rich_text", [])
             text = "".join(part.get("plain_text", "") for part in rich_text)
@@ -266,6 +186,26 @@ def _blocks_to_markdown(blocks: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _strip_title_heading(body: str, title: str) -> str:
+    """Drop a leading `# <title>` line from a page body.
+
+    Notion renders the title above the body, so a body that repeats it as an
+    H1 shows the title twice - and on create Notion swallows a leading H1
+    instead of rendering it (reported live in behalfbot#373). Every seed doc
+    opens this way. Only an H1 whose text matches the title is removed; any
+    other body goes through untouched.
+    """
+    lines = body.split("\n")
+    for index, line in enumerate(lines):
+        if not line.strip():
+            continue
+        stripped = line.strip()
+        if stripped.startswith("# ") and stripped[2:].strip() == title.strip():
+            return "\n".join(lines[index + 1 :]).lstrip("\n")
+        return body
+    return body
+
+
 class NotionNotes(NotesAdapter):
     def __init__(self, token: str, notes_root: str) -> None:
         self._token = token
@@ -273,62 +213,33 @@ class NotionNotes(NotesAdapter):
 
     def create_doc(self, parent: str, title: str, body: str) -> str:
         parent_id = parent or self._notes_root
-        chunks = _chunk_blocks(_markdown_to_blocks(body))
-        first = chunks[0] if chunks else []
-        result = _request(
-            self._token,
-            "POST",
-            "/pages",
-            {
-                "parent": {"page_id": parent_id},
-                "properties": {
-                    "title": [{"type": "text", "text": {"content": title[:200]}}],
-                },
-                "children": first,
+        payload: dict[str, Any] = {
+            "parent": {"page_id": parent_id},
+            "properties": {
+                "title": [{"type": "text", "text": {"content": title[:200]}}],
             },
-        )
-        page_id = result.get("id", "")
-        if len(chunks) > 1:
-            # Not atomic: the page exists with chunk 1 already in it. A failure
-            # below raises NotionPartialWriteError carrying the page id and the
-            # count of landed chunks - see that class for the retry contract.
-            self._append_chunks(page_id, chunks[1:], chunks_done=1, chunks_total=len(chunks))
-        return page_id
+        }
+        markdown = _strip_title_heading(body, title)
+        if markdown.strip():
+            # markdown_version without markdown is a 400, so both or neither.
+            payload["markdown"] = markdown
+            payload["markdown_version"] = NOTION_MARKDOWN_VERSION
+        result = _request(self._token, "POST", "/pages", payload)
+        return result.get("id", "")
 
     def append_to_doc(self, doc_id: str, content: str) -> None:
-        chunks = _chunk_blocks(_markdown_to_blocks(content))
-        if not chunks:
-            return  # nothing but blank lines - Notion 400s on an empty children array
-        self._append_chunks(doc_id, chunks, chunks_done=0, chunks_total=len(chunks))
-
-    def _append_chunks(
-        self,
-        doc_id: str,
-        chunks: list[list[dict[str, Any]]],
-        chunks_done: int,
-        chunks_total: int,
-    ) -> None:
-        """Append chunks sequentially (order matters - blocks land append-only).
-
-        Sequential on purpose: parallel appends would interleave chunks and
-        scramble the document. On failure, raise with exact progress so the
-        caller's retry is not blind.
-        """
-        for offset, chunk in enumerate(chunks):
-            try:
-                _request(
-                    self._token,
-                    "PATCH",
-                    f"/blocks/{doc_id}/children",
-                    {"children": chunk},
-                )
-            except NotionError as exc:
-                raise NotionPartialWriteError(
-                    doc_id=doc_id,
-                    chunks_written=chunks_done + offset,
-                    chunks_total=chunks_total,
-                    cause=str(exc),
-                ) from exc
+        if not content.strip():
+            return
+        _request(
+            self._token,
+            "PATCH",
+            f"/pages/{doc_id}/markdown",
+            {
+                "markdown_version": NOTION_MARKDOWN_VERSION,
+                "type": "insert_content",
+                "insert_content": {"content": content, "position": {"type": "end"}},
+            },
+        )
 
     def read_doc(self, doc_id: str) -> str:
         children = _request(self._token, "GET", f"/blocks/{doc_id}/children?page_size=100")
@@ -551,6 +462,28 @@ class NotionDatabase(DatabaseAdapter):
         self._databases = databases
         self._natural_keys = natural_keys
         self._active = active_database
+        self._data_sources: dict[str, str] = {}
+
+    def _data_source_id(self, db_id: str) -> str:
+        """The data source behind a configured database id, looked up once.
+
+        Since API version 2025-09-03 a database is a container of data
+        sources, and rows are queried and created against a data source.
+        A database with more than one source is refused rather than guessed
+        at - it also failed on the old version.
+        """
+        if db_id in self._data_sources:
+            return self._data_sources[db_id]
+        database = _request(self._token, "GET", f"/databases/{db_id}")
+        sources = database.get("data_sources") or []
+        if len(sources) != 1 or not sources[0].get("id"):
+            names = [source.get("name", "") for source in sources]
+            raise NotionError(
+                f"Notion database {db_id} has {len(sources)} data sources {names}; "
+                f"the adapter needs exactly one."
+            )
+        self._data_sources[db_id] = sources[0]["id"]
+        return self._data_sources[db_id]
 
     def _resolve_database(self, properties: dict[str, Any] | None) -> str:
         name = (properties or {}).pop("_database", None) if properties else None
@@ -576,7 +509,10 @@ class NotionDatabase(DatabaseAdapter):
             ]
             if and_clauses:
                 payload["filter"] = {"and": and_clauses} if len(and_clauses) > 1 else and_clauses[0]
-        result = _request(self._token, "POST", f"/databases/{db_id}/query", payload)
+        # On 2026-12-01 each row's `properties` (and so `SearchHit.raw`) holds
+        # only the title unless filter_properties is passed.
+        data_source_id = self._data_source_id(db_id)
+        result = _request(self._token, "POST", f"/data_sources/{data_source_id}/query", payload)
         hits: list[SearchHit] = []
         for row in result.get("results", []):
             row_id = row.get("id", "")
@@ -617,7 +553,7 @@ class NotionDatabase(DatabaseAdapter):
             "POST",
             "/pages",
             {
-                "parent": {"database_id": db_id},
+                "parent": {"type": "data_source_id", "data_source_id": self._data_source_id(db_id)},
                 "properties": _properties_to_notion(properties),
             },
         )
