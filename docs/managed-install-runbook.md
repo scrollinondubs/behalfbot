@@ -488,3 +488,27 @@ not survive a restart). A PAT sent after the finisher ran needs one more
   check then covers the new key.
 - **The values are plaintext on the box**, in the bot user's env files, as
   before. The sealed form protects the path to the box, not the box.
+
+## 8. Porting a running install to a new host (laptop -> Hetzner)
+
+Proven on Martina/Lili, 2026-12-13 (WSL2 laptop -> Hetzner CX-class box, about 1.5 h). Reuse the existing install record; no new booking.
+
+1. **New box**: path A or B above (`/keyform hetzner_token` -> `/hetzner-server` -> `/probe operator_key`), then `install-vps-provision.sh <ip> <bot> <Name> <tz>`. Do not start any service yet.
+2. **Reach the laptop without Tailscale.** WSL Tailscale often comes back logged out, and re-sharing the node into the operator's tailnet is avoidable. Use a reverse tunnel instead:
+   - On the laptop: `openssh-server`, the operator key in the bot user's `authorized_keys`, a temporary `NOPASSWD` sudoers file, and `ssh-keygen` (it prints the laptop's public key).
+   - On the box: add the laptop key to root as forwarding-only: `restrict,port-forwarding,permitlisten="localhost:2222",command="/bin/sleep infinity" ssh-ed25519 ...`.
+   - The laptop runs `ssh -o ServerAliveInterval=30 -N -R localhost:2222:localhost:22 root@<ip>` and leaves it open. The customer must answer the first-connect prompt within sshd's 2-minute LoginGraceTime, or it closes with "Connection closed".
+   - The operator reaches the laptop with `ssh -o ProxyCommand="ssh -W %h:%p root@<ip>" -p 2222 <bot>@localhost`. A bare `-J` uses the wrong key.
+3. **Box pulls, operator never holds data.** Make a throwaway key on the box (`/root/.ssh/port_pull`), add its pubkey to the laptop, and `rsync -e "ssh -i /root/.ssh/port_pull -p 2222"` from the box. Secrets (`.env`, `~/.claude` login) go laptop -> box only.
+4. **Inventory from the source, not a summary**: `docker inspect` mounts, `docker volume ls`, `ls -A ~`, `crontab -l`, system and `--user` timers. Typical set: `~/.behalfbot/`, `~/.claude/`, `~/.claude.json`, the up script, the unit files, uncommitted `INSTALL_PROFILE.md` / override in the chassis clone, and the Postgres volume (via `pg_dump`). Check that `id <bot>` uid/gid match on both ends.
+5. **Merge env, don't overwrite**: keep the box's compose `.env` (socket GID differs) and carry only `POSTGRES_PASSWORD`, `INSTALLER_DISCORD_USER_ID` and `INSTANCE_NAME`, box to laptop by pipe, never printed. Update `target_runtime` / `host_class` in the profile.
+6. **Order**:
+   1. First rsync pass while the laptop still runs.
+   2. Disable every auto-start on the laptop: system timer, `--user` timer, and the Windows Startup `.vbs` (the customer deletes it).
+   3. Stop the bot and heartbeats, `pg_dump -Fc`, record per-table `n_live_tup`, then stop Postgres.
+   4. Delta rsync.
+   5. On the box: `compose up -d postgres`, `pg_restore --clean --if-exists --no-owner`, diff the counts, `compose up -d`, then install and enable the system timer.
+   6. If the laptop never ran bundled Vaultwarden, stop it and set restart=no on the box.
+7. **Verify with the bot**: ask it where it runs and something only its memory holds.
+8. **Handoff**: remove the operator key, the sudoers file and the pull key from the laptop. Swap the forwarding-only line for the customer's full key on root. The customer runs `ssh root@<ip>` themselves. Then remove `jax-installs` and the installer key from the box and confirm refused. Set `PasswordAuthentication no` (bots start guessing within minutes). The customer runs `sudo systemctl disable --now ssh ssh.socket` on the laptop. On 24.04 the socket re-activates ssh if only the service is disabled.
+
