@@ -21,6 +21,7 @@ import fosReadSubstackStats from '../../../runbooks/fos-read-substack-stats.json
 import cloudflareApiToken from '../../../runbooks/cloudflare-api-token.json' with { type: 'json' }
 import hetznerApiToken from '../../../runbooks/hetzner-api-token.json' with { type: 'json' }
 import discordBotForAgent from '../../../runbooks/discord-bot-for-agent.json' with { type: 'json' }
+import openaiApiKey from '../../../runbooks/openai-api-key.json' with { type: 'json' }
 
 export interface Runbook {
   id: string
@@ -53,6 +54,7 @@ const ALL: Runbook[] = [
   cloudflareApiToken as Runbook,
   hetznerApiToken as Runbook,
   discordBotForAgent as Runbook,
+  openaiApiKey as Runbook,
 ]
 
 export function runbook(id: string): Runbook | null {

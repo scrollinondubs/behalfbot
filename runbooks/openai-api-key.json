@@ -1,0 +1,20 @@
+{
+  "id": "openai-api-key",
+  "task": "OpenAI Platform (the customer's own account): create one API key for their agent, for text-to-speech and similar API use, and store it straight on the agent's box",
+  "allow": ["platform.openai.com", "auth.openai.com"],
+  "start_url": "https://platform.openai.com/api-keys",
+  "steps": [
+    { "id": "signin", "human": "Sign in to OpenAI in this tab (create an account if you have none). Press Done when you see API keys." },
+    { "id": "inspect", "do": "API keys page: report the project shown and the existing keys (names only). Report whether the Billing page shows a credit balance or a payment method, without opening any payment form. Change nothing." },
+    { "id": "billing", "human": "If Jax says the account has no credit: open Settings > Billing yourself, add a payment method and the credit amount you choose. Jax does not touch billing. Press Done when finished, or straight away if Jax says credit is fine." },
+    { "id": "create", "do": "Create new secret key: owned by You, name as Jax gives in the chat, project as Jax gives in the chat (default project if none), permissions All. Create it." },
+    { "id": "save-key", "do": "On the key-created dialog, save the key value with save_secret under the name Jax gives in the chat. Never print it, never copy it into the chat. Then close the dialog." },
+    { "id": "verify", "do": "Report that the new key appears in the API keys list with the right name. Do not revoke or edit any other key." }
+  ],
+  "accept": "One new key named for the agent, saved to the agent's box. No other key, member, project or billing change made by the driver.",
+  "notes": [
+    "Never enter, change or read payment details or usage limits; billing is the customer's step.",
+    "Phone or email verification happens outside the tab: hand it to the customer.",
+    "OpenAI shows the key once. If save_secret fails, stop and tell Jax; revoke and recreate only with the customer watching."
+  ]
+}
