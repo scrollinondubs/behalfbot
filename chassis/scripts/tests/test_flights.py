@@ -230,7 +230,7 @@ class Alerts(Case):
         tid = self.add()
         self.run_at(fares(400))
         snapshot = self.rec(tid)
-        obs = tw.evaluate(snapshot, flight_fetch=lambda p: fares(300))
+        obs = tw.evaluate(snapshot, flight_fetch=lambda p: fares(300), now=T0)
         self.assertEqual(obs.outcome, "met")
         for _ in range(2):
             with self.store.transaction() as current:
