@@ -189,10 +189,10 @@ class Run(unittest.TestCase):
     def test_two_name_only_contacts_with_the_name_is_ambiguous_so_add_new(self) -> None:
         store = MemStore([{"name": "Alba Quintero"}, {"name": "Alba Quintero", "notes": "the other one"}])
         _, recs = records("linkedin-Connections.csv")
-        dry = ci.run(store, recs, "linkedin", apply=False, today=TODAY)
+        dry = ci.run(store, recs, "linkedin", apply=False, today=TODAY, same_name="add")
         self.assertEqual((dry["new"], dry["ambiguous"]), (3, 1))
         self.assertIn("1 of these share a name with 2+ name-only contacts", ci.report("linkedin", FIX / "x.csv", dry, False))
-        ci.run(store, recs, "linkedin", apply=True, today=TODAY)
+        ci.run(store, recs, "linkedin", apply=True, today=TODAY, same_name="add")
         self.assertEqual([r["email"] for r in store.rows.values() if r["name"] == "Alba Quintero"],
                          [None, None, "alba.q@example.com"])
 
@@ -226,9 +226,38 @@ class Run(unittest.TestCase):
         store = MemStore([{"name": "Alba Quintero", "phone": "+1 555 0199"},
                           {"name": "Cleo Varga", "email": "cleo@elsewhere.example"},
                           {"name": "Bram Oosterveld", "notes": "profile: https://linkedin.com/in/someone-else"}])
-        counts = ci.run(store, records("linkedin-Connections.csv")[1], "linkedin", apply=True, today=TODAY)
-        self.assertEqual((counts["new"], counts["ambiguous"]), (3, 0))
+        recs = records("linkedin-Connections.csv")[1]
+        before = {k: dict(v) for k, v in store.rows.items()}
+        held: list[str] = []
+        counts = ci.run(store, recs, "linkedin", apply=True, today=TODAY, held_names=held)
+        # Bram is in the file twice, and neither row may slip in as new.
+        self.assertEqual((counts["new"], counts["same_name"]), (0, 4))
+        self.assertEqual(sorted(set(held)), ["Alba Quintero", "Bram Oosterveld", "Cleo Varga"])
+        self.assertEqual(store.rows, before)
+        self.assertIn("same name: 4 (not added", ci.report("linkedin", FIX / "x.csv", counts, True))
+        counts = ci.run(store, recs, "linkedin", apply=True, today=TODAY, same_name="add")
+        self.assertEqual((counts["new"], counts["same_name"], counts["ambiguous"]), (3, 0, 0))
         self.assertEqual(len(store.rows), 6)
+
+    def test_same_name_merge_enriches_the_only_match_but_not_another_profile(self) -> None:
+        store = MemStore([{"name": "Álba Quintero, MBA", "phone": "+1 555 0199"},
+                          {"name": "Bram Oosterveld", "notes": "profile: https://linkedin.com/in/someone-else"},
+                          {"name": "Cleo Varga", "phone": "+1 555 0111"}, {"name": "Cleo Varga", "phone": "+1 555 0112"}])
+        recs = records("linkedin-Connections.csv")[1]
+        counts = ci.run(store, recs, "linkedin", apply=True, today=TODAY, same_name="merge")
+        self.assertEqual((counts["new"], counts["enriched"], counts["same_name"]), (0, 1, 3))
+        self.assertEqual(len(store.rows), 4)
+        self.assertEqual(store.rows[1]["phone"], "+1 555 0199")
+        self.assertIn("profile: https://linkedin.com/in/alba-quintero-test", store.rows[1]["notes"])
+        again = ci.run(store, recs, "linkedin", apply=True, today=TODAY, same_name="merge")
+        self.assertEqual((again["enriched"], again["unchanged"], again["same_name"]), (0, 1, 3))
+
+    def test_person_key(self) -> None:
+        for name in ("Kevin Fox", "kevin  fox", "Kevin Fox, MBA", "Kévin Fox 👋", "Kevin Fox - Banker", "Kevin Fox (KF)"):
+            self.assertEqual(ci.person_key(name), "kevin fox", name)
+        self.assertEqual(ci.person_key("Ana Keosky-Smith"), "ana keoskysmith")
+        for name in (None, "", "Antonio", "👋", "@handle"):
+            self.assertIsNone(ci.person_key(name))
 
     def test_name_only_rows_match_by_name_across_sources(self) -> None:
         store = MemStore()

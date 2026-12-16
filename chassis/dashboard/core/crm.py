@@ -141,7 +141,7 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
         if qp.get("imported") not in ci.FORMATS:
             return None
         try:
-            nums = {k: int(qp.get(k) or 0) for k in ("new", "enriched", "unchanged", "skipped")}
+            nums = {k: int(qp.get(k) or 0) for k in ("new", "enriched", "unchanged", "skipped", "same_name")}
         except ValueError:
             return None
         return {"label": FORMAT_LABELS[qp["imported"]], **nums}
@@ -310,7 +310,8 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
         except ImportRefused as e:
             return contacts_page(request, e.status_code, str(e))
         new_names: list[str] = []
-        counts = await run_in_threadpool(ci.run, db, records, fmt, False, None, new_names)
+        held: list[str] = []
+        counts = await run_in_threadpool(ci.run, db, records, fmt, False, None, new_names, "hold", held)
         token = secrets.token_urlsafe(24)
         path = sweep_stash() / f"{token}{Path(name).suffix.lower()}"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -320,6 +321,7 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
             "view": "contacts", "filename": name, "format_label": FORMAT_LABELS[fmt], "token": token,
             "counts": counts, "skipped": counts["skipped_no_name"] + counts["skipped_invalid"],
             "sample": new_names[:IMPORT_SAMPLE], "more": max(0, len(new_names) - IMPORT_SAMPLE),
+            "held": held[:IMPORT_SAMPLE], "held_more": max(0, len(held) - IMPORT_SAMPLE),
             "ttl_minutes": IMPORT_TTL_SECONDS // 60})
 
     def claim(token: str) -> tuple[bytes, str] | None:
@@ -339,6 +341,9 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
     async def import_confirm(request: Request):
         refuse_foreign(request)
         form = await _form(request)
+        same_name = form.get("same_name") or "hold"
+        if same_name not in ci.SAME_NAME:
+            return contacts_page(request, 400, "Pick what to do with contacts that share a name.")
         got = claim(form.get("token") or "")
         if got is None:
             return contacts_page(request, 400, "That import preview has expired or was already applied. "
@@ -348,11 +353,12 @@ def build_router(render: Callable = _default_render, store: crm.Store | None = N
             fmt, records = await run_in_threadpool(parse, f"upload{suffix}", data)
         except ImportRefused as e:
             return contacts_page(request, e.status_code, str(e))
-        counts = await run_in_threadpool(ci.run, db, records, fmt, True)
+        counts = await run_in_threadpool(ci.run, db, records, fmt, True, None, None, same_name)
         skipped = counts["skipped_no_name"] + counts["skipped_invalid"]
         return go("?" + urllib.parse.urlencode({
             "imported": fmt, "new": counts["new"], "enriched": counts["enriched"],
-            "unchanged": counts["unchanged"], "skipped": skipped}))
+            "unchanged": counts["unchanged"], "skipped": skipped,
+            **({"same_name": counts["same_name"]} if counts["same_name"] else {})}))
 
     @router.post("/import/cancel")
     @guarded

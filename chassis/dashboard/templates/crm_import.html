@@ -16,11 +16,27 @@
   </ul>
   {% if more %}<p class="muted small">and {{ more }} more.</p>{% endif %}
   {% endif %}
+  {% if held %}
+  <p class="muted small">Same full name as someone already here, but no email, phone or profile that matches ({{ counts.same_name }}):</p>
+  <ul class="crm-sample">
+    {% for n in held %}<li>{{ n }}</li>{% endfor %}
+  </ul>
+  {% if held_more %}<p class="muted small">and {{ held_more }} more.</p>{% endif %}
+  {% endif %}
   <p class="muted small">Nothing stored is replaced or removed: a contact already here gets an empty email or phone filled and new lines added to its notes, and a different email or phone is noted as "also". A contact entered with only a name counts as the same person when it is the only one with that full name. This preview expires in {{ ttl_minutes }} minutes.</p>
   <div class="crm-actions">
     <form method="post" action="{{ prefix }}/import/confirm">
       <input type="hidden" name="token" value="{{ token }}">
-      <button class="btn" type="submit"{% if not counts.new and not counts.enriched %} disabled{% endif %}>Confirm import</button>
+      {% if held %}
+      <label>Same name
+        <select name="same_name">
+          <option value="hold">Leave them out</option>
+          <option value="merge">Merge into the contact already here, when there is only one</option>
+          <option value="add">Add them as new contacts</option>
+        </select>
+      </label>
+      {% endif %}
+      <button class="btn" type="submit"{% if not counts.new and not counts.enriched and not held %} disabled{% endif %}>Confirm import</button>
     </form>
     <form method="post" action="{{ prefix }}/import/cancel">
       <input type="hidden" name="token" value="{{ token }}">

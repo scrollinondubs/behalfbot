@@ -135,13 +135,17 @@ It detects the format; `--format linkedin|google|outlook|vcard|facebook|instagra
 overrides. It uses the same DSN variables as the CRM tab.
 
 1. Always dry run first and tell the person the counts: new, enriched,
-   unchanged, skipped. Apply only after they say yes.
+   unchanged, skipped, same name. Apply only after they say yes.
 2. Duplicates are matched on email, then a social profile URL (LinkedIn,
    Instagram and so on), then phone when the first names also agree, then the
    name for rows that have none of those. A company website is noted, never
    matched on. A row that has one of those also matches a contact entered
-   with only a name, when exactly one has that full name (two or more:
-   added as new, reported as ambiguous). A matched contact is enriched, never
+   with only a name, when exactly one has that full name. Any other row
+   that shares only a full name with someone already in the CRM (accents and
+   suffixes like ", MBA" ignored) is left out and listed as "same name".
+   LinkedIn rows rarely carry an email, so expect many after a phone import.
+   Show the person the list, then re-run with `--same-name merge` (enrich the
+   contact already there when it is the only one) or `--same-name add`. A matched contact is enriched, never
    overwritten: an empty email or phone is filled, and notes lines it lacks
    (source, profile, role, connected date, and `also: <email or phone>
    (<source>)` when the export has a different one) are appended.
