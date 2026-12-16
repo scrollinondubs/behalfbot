@@ -919,17 +919,26 @@ class Import(TabBase):
                          "/crm?imported=linkedin&new=0&enriched=0&unchanged=4&skipped=1")
         self.assertEqual(len(self.store.contacts()), 3)
 
-    def test_name_only_contact_is_merged_and_ambiguous_names_are_flagged(self) -> None:
+    def test_name_only_contact_is_merged_and_shared_names_are_held_until_picked(self) -> None:
         alba = self.store.add_contact(crm.clean_contact({"name": "Alba Quintero"}))
         for _ in range(2):
             self.store.add_contact(crm.clean_contact({"name": "Cleo Varga"}))
-        got = self.upload("Connections.csv", (IMPORT_FIX / "linkedin-Connections.csv").read_bytes())
-        self.assertIn('<div class="stat-num">2</div><div class="stat-label">New</div>', got.text)
-        self.assertIn("1 ambiguous: name shared by 2+ name-only contacts", got.text)
-        self.post("/crm/import/confirm", {"token": self.token(got.text)})
+        data = (IMPORT_FIX / "linkedin-Connections.csv").read_bytes()
+        cleos = lambda: sum(1 for c in self.store.contacts() if c["name"] == "Cleo Varga")  # noqa: E731
+        got = self.upload("Connections.csv", data)
+        self.assertIn('<div class="stat-num">1</div><div class="stat-label">New</div>', got.text)
+        self.assertIn("matches (1):", got.text)
+        self.assertIn("<li>Cleo Varga</li>", got.text)
+        done = self.post("/crm/import/confirm", {"token": self.token(got.text)})
+        self.assertTrue(done.headers["location"].endswith("&same_name=1"))
+        self.assertIn("1 left out because someone with that name", self.client.get(done.headers["location"]).text)
         self.assertEqual(self.store.contact(alba)["email"], "alba.q@example.com")
         self.assertEqual(sum(1 for c in self.store.contacts() if c["name"] == "Alba Quintero"), 1)
-        self.assertEqual(sum(1 for c in self.store.contacts() if c["name"] == "Cleo Varga"), 3)
+        self.assertEqual(cleos(), 2)
+        token = self.token(self.upload("Connections.csv", data).text)
+        self.assertEqual(self.post("/crm/import/confirm", {"token": token, "same_name": "x"}).status_code, 400)
+        self.post("/crm/import/confirm", {"token": token, "same_name": "add"})
+        self.assertEqual(cleos(), 3)
 
     def test_each_export_format_is_detected_from_an_upload(self) -> None:
         for fixture, label in (("google-contacts.csv", "Google Contacts CSV"), ("outlook-contacts.csv", "Outlook CSV"),

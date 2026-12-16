@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Seed the CRM from a contacts export the person downloaded themselves.
 
-    crm_import.py FILE [--format auto|linkedin|google|outlook|vcard|facebook|instagram] [--apply]
+    crm_import.py FILE [--format auto|linkedin|google|outlook|vcard|facebook|instagram]
+                         [--same-name hold|merge|add] [--apply]
 
 Reads one export file and matches every row against the contacts already in
 the CRM. Without --apply it only prints what it would do: new, enriched,
@@ -26,8 +27,10 @@ Matching, in order: email; a social profile URL (LinkedIn, Instagram, ...);
 a phone number when the first names also agree; then the normalised name for
 rows that carry none of those (Facebook friends). A row that does carry one
 also merges into a contact typed in with only a name (no email, phone or
-profile line) when exactly one such contact has the same full name; with two
-or more it is added as new and counted as ambiguous. A company website is kept
+profile line) when exactly one such contact has the same full name; any
+other row that shares only a full name with a contact already here is left out
+and listed as "same name", so one person is not entered twice (--same-name
+merge or add decides otherwise). A company website is kept
 in notes but never matched on. Each new contact's notes
 get a "source:" line and, when the export has one, a "profile:" line, which
 is what a re-run matches on.
@@ -43,6 +46,7 @@ import json
 import quopri
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -52,6 +56,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _crm as crm  # noqa: E402
 
 FORMATS = ("linkedin", "google", "outlook", "vcard", "facebook", "instagram")
+SAME_NAME = ("hold", "merge", "add")
 MAX_BYTES = 50 * 1024 * 1024
 ALL_CONTACTS = 10_000_000
 
@@ -364,6 +369,20 @@ def load(path: Path, fmt: str = "auto") -> tuple[str, list[Record]]:
 PROFILE_LINE = re.compile(r"^profile:\s*(\S+)\s*$", re.M)
 
 
+CREDENTIAL_SEP = re.compile(r"\s+[-\u2013|]\s+|[,|(]")
+
+
+def person_key(name: str | None) -> str | None:
+    """A looser full name, for spotting a person who may already be here:
+    accents, emoji, punctuation and anything after a comma, bar, bracket or
+    spaced dash ("Ana Dias, MBA") are dropped. None for a single word, which
+    is too little to call two contacts the same person."""
+    text = unicodedata.normalize("NFKD", CREDENTIAL_SEP.split(name or "")[0])
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).casefold()
+    words = re.sub(r"[^\w\s]", "", text).split()
+    return " ".join(words) if len(words) > 1 else None
+
+
 def _first_word(name: str | None) -> str:
     n = norm_name(name)
     return n.lstrip("@").split(" ")[0] if n else ""
@@ -454,9 +473,29 @@ def enrich(current: dict, rec: Record, source: str, today: date) -> dict:
     return fill
 
 
+def _other_profile(contact: dict, rec: Record) -> bool:
+    """True when the contact already has a different profile on the row's site."""
+    url = norm_url(rec.profile)
+    if not url:
+        return False
+    site = url.split("/")[2]
+    have = {norm_url(u) for u in PROFILE_LINE.findall(contact.get("notes") or "")} - {None}
+    return url not in have and any(u.split("/")[2] == site for u in have)
+
+
 def run(store, records: list[Record], source: str, apply: bool, today: date | None = None,
-        new_names: list[str] | None = None) -> dict:
-    """new_names, when given, collects the name of every contact counted as new."""
+        new_names: list[str] | None = None, same_name: str = "hold",
+        held_names: list[str] | None = None) -> dict:
+    """new_names, when given, collects the name of every contact counted as new.
+
+    same_name decides what happens to a row that matches nobody by email,
+    profile or phone but shares a full name with a contact that was here
+    before this import: "hold" leaves it out and counts it, "merge" enriches
+    that contact when it is the only one and has no other profile on the same
+    site (held otherwise), "add" makes a new contact. held_names collects the
+    names held back."""
+    if same_name not in SAME_NAME:
+        raise ValueError(f"same_name must be one of {SAME_NAME}")
     today = today or date.today()
     existing = {int(c["id"]): dict(c) for c in store.contacts(limit=ALL_CONTACTS)}
     index = Index()
@@ -464,13 +503,16 @@ def run(store, records: list[Record], source: str, apply: bool, today: date | No
     # an email, phone or profile is that person when exactly one shares the
     # full name. Two or more is a guess, so the row is added as new.
     name_only: dict[str, list[int]] = {}
+    by_person: dict[str, list[int]] = {}
     for cid, c in existing.items():
+        if person_key(c.get("name")):
+            by_person.setdefault(person_key(c.get("name")), []).append(cid)
         index.add(cid, c.get("name"), c.get("email"), c.get("phone"), c.get("notes"))
         if (norm_name(c.get("name")) and not norm_email(c.get("email")) and not norm_phone(c.get("phone"))
                 and not PROFILE_LINE.search(c.get("notes") or "")):
             name_only.setdefault(norm_name(c.get("name")), []).append(cid)
     counts = {"read": len(records), "new": 0, "duplicate": 0, "enriched": 0, "unchanged": 0, "ambiguous": 0,
-              "skipped_no_name": 0, "skipped_invalid": 0}
+              "same_name": 0, "skipped_no_name": 0, "skipped_invalid": 0}
     pending = -1
     for rec in records:
         if not rec.name:
@@ -483,6 +525,14 @@ def run(store, records: list[Record], source: str, apply: bool, today: date | No
             same = name_only.get(norm_name(rec.name) or "", [])
             if len(same) == 1:
                 cid, by_name_only = same[0], True
+            elif same_name != "add" and (people := by_person.get(person_key(rec.name) or "", [])):
+                if same_name == "merge" and len(people) == 1 and not _other_profile(existing[people[0]], rec):
+                    cid = people[0]
+                else:
+                    counts["same_name"] += 1
+                    if held_names is not None:
+                        held_names.append(rec.name)
+                    continue
             elif len(same) > 1:
                 counts["ambiguous"] += 1
         if cid is not None:
@@ -534,6 +584,9 @@ def report(fmt: str, path: Path, counts: dict, apply: bool) -> str:
         f"  unchanged: {counts['unchanged']} (already in the CRM with nothing new)",
         f"  skipped:   {skipped} (no name: {counts['skipped_no_name']}, invalid: {counts['skipped_invalid']})",
     ]
+    if counts.get("same_name"):
+        lines.insert(-1, f"  same name: {counts['same_name']} (not added: someone with that name is already in the CRM; "
+                         "re-run with --same-name merge or add)")
     if counts.get("ambiguous"):
         lines.insert(2, f"             {counts['ambiguous']} of these share a name with 2+ name-only contacts, "
                         "so they are added rather than merged")
@@ -546,6 +599,9 @@ def main(argv: list[str] | None = None, store=None) -> int:
     ap.add_argument("file", type=Path)
     ap.add_argument("--format", choices=("auto", *FORMATS), default="auto")
     ap.add_argument("--apply", action="store_true", help="write to the CRM (default: dry run)")
+    ap.add_argument("--same-name", choices=SAME_NAME, default="hold",
+                    help="a row that only shares a full name with an existing contact: leave it out and list it "
+                         "(hold, the default), enrich that contact (merge), or add a new one (add)")
     args = ap.parse_args(argv)
     try:
         fmt, records = load(args.file, args.format)
@@ -554,11 +610,14 @@ def main(argv: list[str] | None = None, store=None) -> int:
         return 2
     store = store or crm.Store()
     try:
-        counts = run(store, records, fmt, args.apply)
+        held: list[str] = []
+        counts = run(store, records, fmt, args.apply, same_name=args.same_name, held_names=held)
     except crm.CrmUnavailable as e:
         print(f"crm_import: the CRM is unavailable ({e.reason}). {crm.unavailable_hint(e.reason)}", file=sys.stderr)
         return 3
     print(report(fmt, args.file, counts, args.apply))
+    for name in held:
+        print(f"    same name: {name}")
     return 0
 
 
