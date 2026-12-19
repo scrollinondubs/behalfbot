@@ -536,12 +536,12 @@ tmux send-keys -t <bot>-discord Escape
 **Only ever press Escape on that menu.** Enter or a number can buy credits or
 upgrade the owner's plan.
 
-Installs set up before this shipped need it added to `~<bot>/<bot>-discord-up.sh`
-once. Replace the line that exits when the session is already running with:
+Installs set up before this shipped need it turned on once, as root on the
+server. The bot keeps running:
 
 ```bash
-if tmux has-session -t <bot>-discord 2>/dev/null; then
-    bash ~/behalfbot/chassis/scripts/usage-limit-watch.sh <bot>-discord --container <bot>-discord
-    exit 0
-fi
+su - <bot> -c 'git -C ~/behalfbot pull --ff-only && bash ~/behalfbot/chassis/scripts/enable-usage-limit-watch.sh'
 ```
+
+It prints `<bot>-discord: on`. The old start script is kept next to the new one
+as `.bak`.

@@ -140,5 +140,21 @@ check "no arguments: exits 1" '[[ $rc -eq 1 ]]'
 bash "$SRC/usage-limit-watch.sh" nosuch; rc=$?
 check "missing session: exits 0" '[[ $rc -eq 0 ]]'
 
+echo "9. turning it on for an older install"
+printf '#!/bin/bash\ncd /tmp || exit 1\nif tmux has-session -t bot 2>/dev/null && true; then exit 0; fi\necho started >>"%s/started"\n' "$T" >"$HOME/bot-discord-up.sh"
+sed -i.x 's/-t bot /-t bot-discord /' "$HOME/bot-discord-up.sh"; rm -f "$HOME"/*.x
+export ALLOW_ROOT_FOR_TEST=1
+out="$(bash "$SRC/enable-usage-limit-watch.sh" 2>&1)"; rc=$?
+check "exits 0 and says so" '[[ $rc -eq 0 && "$out" == "bot-discord: on" ]]'
+cp "$HOME/bot-discord-up.sh" "$T/once"; out="$(bash "$SRC/enable-usage-limit-watch.sh" 2>&1)"
+check "second run changes nothing" '[[ "$out" == "bot-discord: already on" ]] && cmp -s "$T/once" "$HOME/bot-discord-up.sh"'
+bash "$HOME/bot-discord-up.sh"
+check "still starts a missing session" '[[ -e "$T/started" ]]'
+screen menu; tmux rename-session -t bot bot-discord; rm -f "$T/started"
+bash "$HOME/bot-discord-up.sh"
+check "checks a running one, and does not start another" 'grep -qx bot-discord "$T/containers" && [[ ! -e "$T/started" ]]'
+rm "$HOME"/bot-discord-up.sh*; bash "$SRC/enable-usage-limit-watch.sh" 2>/dev/null; rc=$?
+check "wrong user: exits 1" '[[ $rc -eq 1 ]]'
+
 echo; echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
