@@ -80,8 +80,9 @@ limit_over() {
     local answer limiter=()
     command -v timeout >/dev/null && limiter=(timeout 90)
     [[ ${#limiter[@]} -eq 0 ]] && command -v gtimeout >/dev/null && limiter=(gtimeout 90)
-    local cmd=(env -u ANTHROPIC_API_KEY claude -p --safe-mode --no-session-persistence --tools ""
-        "Reply with the single word READY")
+    # The question goes before --tools, which takes every word after it.
+    local cmd=(env -u ANTHROPIC_API_KEY claude -p "Reply with the single word READY"
+        --safe-mode --no-session-persistence --tools "")
     [[ -n "$CONTAINER" ]] && cmd=(docker exec -i "$CONTAINER" "${cmd[@]}")
     answer="$(${limiter[@]+"${limiter[@]}"} "${cmd[@]}" </dev/null 2>/dev/null)" || return 1
     [[ "$answer" == *READY* ]]

@@ -20,6 +20,13 @@ check() { if eval "$2"; then PASS=$((PASS + 1)); echo "  ok   $1"; else FAIL=$((
 cat >"$T/bin/claude" <<'E'
 #!/usr/bin/env bash
 echo "key=${ANTHROPIC_API_KEY:-none} $*" >>"$T/probes"
+# Like the real CLI: --tools swallows everything after it up to the next flag,
+# so a question placed there never arrives.
+question="" tools=""
+for a in "$@"; do
+    case "$a" in --tools) tools=1 ;; -*) tools="" ;; *) [[ -n "$tools" ]] || question="$a" ;; esac
+done
+[[ -n "$question" ]] || { echo "Error: no prompt given"; exit 1; }
 [[ -e "$T/limit-over" ]] && { echo READY; exit 0; }
 echo "You've hit your weekly limit · resets Dec 21, 11am (UTC)"
 exit 1
