@@ -21,6 +21,9 @@ on:
       - 'chassis/scripts/test-bootstrap-discord-access.sh'
       - 'chassis/scripts/behalfbot-finish.sh'
       - 'chassis/scripts/test-behalfbot-finish.sh'
+      - 'chassis/scripts/usage-limit-watch.sh'
+      - 'chassis/scripts/owner-notice.sh'
+      - 'chassis/scripts/test-usage-limit-watch.sh'
       - 'chassis/scripts/key-intake.py'
       - 'chassis/scripts/_env.sh'
       - 'chassis/scripts/resolve-plugin-root.sh'
@@ -118,6 +121,9 @@ on:
       - 'chassis/scripts/test-bootstrap-discord-access.sh'
       - 'chassis/scripts/behalfbot-finish.sh'
       - 'chassis/scripts/test-behalfbot-finish.sh'
+      - 'chassis/scripts/usage-limit-watch.sh'
+      - 'chassis/scripts/owner-notice.sh'
+      - 'chassis/scripts/test-usage-limit-watch.sh'
       - 'chassis/scripts/key-intake.py'
       - 'chassis/scripts/_env.sh'
       - 'chassis/scripts/resolve-plugin-root.sh'
@@ -834,3 +840,14 @@ jobs:
       # degrades with a message, a login restarts the session once, and no key
       # value is printed.
       - run: docker run --rm -v "$PWD":/src:ro ubuntu:24.04 bash /src/chassis/scripts/test-behalfbot-finish.sh
+
+  usage-limit-watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # A bot at Claude's usage limit sits behind a menu that blocks every
+      # message, even after credits are added (behalfbot#379). Real tmux with a
+      # fake Claude screen: the owner is told once, Escape is the only key ever
+      # sent to an open menu, and the session is woken when the limit is over.
+      - run: sudo apt-get update && sudo apt-get install -y tmux xxd
+      - run: bash chassis/scripts/test-usage-limit-watch.sh

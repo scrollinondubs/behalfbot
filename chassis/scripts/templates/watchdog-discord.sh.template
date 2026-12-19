@@ -30,6 +30,7 @@ done
 #   BOT_NAME            - logical bot name
 #   TMUX_SESSION_NAME   - tmux session label
 #   CUSTOMER_HOME       - per-customer state root
+#   CHASSIS_HOME        - chassis git tree root
 
 set -euo pipefail
 
@@ -123,6 +124,17 @@ fi
 if echo "$PANE_OUTPUT" | grep -qiE "Quick safety check|trust this folder|Is this a project you"; then
     log "Folder-trust prompt detected - restarting (restart will re-seed trust via preseed-claude-trust.sh)"
     bash "$RESTART_SCRIPT"
+    exit 0
+fi
+
+# Usage-limit menu (behalfbot#379). Must come before the generic menu check:
+# a restart does not lift the limit, it only throws the conversation away and
+# parks on the same menu again.
+if echo "$PANE_OUTPUT" | grep -q "Stop and wait for limit to reset" &&
+    [[ -f "${CHASSIS_HOME}/chassis/scripts/usage-limit-watch.sh" ]]; then
+    rc=0
+    CUSTOMER_HOME="${CUSTOMER_HOME}" bash "${CHASSIS_HOME}/chassis/scripts/usage-limit-watch.sh" "${TMUX_SESSION_NAME}" || rc=$?
+    log "Usage-limit menu seen - usage-limit-watch exited $rc, not restarting"
     exit 0
 fi
 
