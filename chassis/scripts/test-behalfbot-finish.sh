@@ -148,6 +148,7 @@ check "claude files owned by the bot" '[[ -z "$(find $H/.claude $H/.claude.json 
 up=$H/$BOT-discord-up.sh
 check "up script owned by the bot" '[[ "$(stat -c %U "$up")" == $BOT ]]'
 check "up script runs the channel session" 'grep -qF "docker compose run --rm -it -e DISABLE_AUTOUPDATER=1 --name $BOT-discord chassis claude --channels plugin:discord@claude-plugins-official --dangerously-skip-permissions --effort high\"" "$up"'
+check "up script checks for the usage-limit menu while running" 'bash -n "$up" && grep -qF "bash \"\$watch\" $BOT-discord --container $BOT-discord" "$up" && grep -qF "watch=\"$H/behalfbot/chassis/scripts/usage-limit-watch.sh\"" "$up"'
 check "no --model without CLAUDE_MODEL" '! grep -q -- "--model" "$up"'
 check "service: oneshot as the bot, KillMode=process" 'grep -q "^User=$BOT" /tmp/finish-units/$BOT-discord.service && grep -q "^KillMode=process" /tmp/finish-units/$BOT-discord.service && grep -q "^ExecStart=$up" /tmp/finish-units/$BOT-discord.service'
 check "timer every 5 minutes, enabled" 'grep -q "OnUnitActiveSec=5min" /tmp/finish-units/$BOT-discord.timer && grep -q "systemctl root enable --now $BOT-discord.timer" $CALLS'

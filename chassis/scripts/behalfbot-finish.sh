@@ -310,8 +310,13 @@ model_flag=""
 as_bot bash -c 'umask 022; cat > "$1.tmp" && chmod 755 "$1.tmp" && mv "$1.tmp" "$1"' _ "$UP" <<EOF || fail "Could not write $UP."
 #!/usr/bin/env bash
 # Written by behalfbot-finish. Starts $NAME's Claude session in tmux if it is
-# not running; the $SESSION timer runs this every 5 minutes.
-tmux has-session -t $SESSION 2>/dev/null && exit 0
+# not running; the $SESSION timer runs this every 5 minutes. While it is
+# running, this only checks whether Claude's usage-limit menu is holding it.
+if tmux has-session -t $SESSION 2>/dev/null; then
+    watch="$CH/chassis/scripts/usage-limit-watch.sh"
+    [[ -f "\$watch" ]] && bash "\$watch" $SESSION --container $SESSION
+    exit 0
+fi
 docker rm -f $SESSION >/dev/null 2>&1 || true
 cd "$CH" || exit 1
 exec tmux new-session -d -s $SESSION "docker compose run --rm -it -e DISABLE_AUTOUPDATER=1 --name $SESSION chassis claude --channels plugin:$PLUGIN --dangerously-skip-permissions --effort high$model_flag"

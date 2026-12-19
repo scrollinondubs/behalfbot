@@ -427,6 +427,8 @@ customer `.env`, and prints plain progress, never a value:
    (oneshot, `User=<bot>`, `KillMode=process`, or systemd kills the tmux
    server as soon as the oneshot exits) and `<bot>-discord.timer` (every 5
    minutes). Without systemd it says so and starts the session once.
+   Every 5 minutes the same script also runs `usage-limit-watch.sh`, which
+   handles Claude's usage-limit menu (see "Bot is up but not answering").
 
 Then the login. It prints what comes next and waits for Enter:
 
@@ -512,3 +514,34 @@ Proven on Martina/Lili, 2026-12-13 (WSL2 laptop -> Hetzner CX-class box, about 1
 7. **Verify with the bot**: ask it where it runs and something only its memory holds.
 8. **Handoff**: remove the operator key, the sudoers file and the pull key from the laptop. Swap the forwarding-only line for the customer's full key on root. The customer runs `ssh root@<ip>` themselves. Then remove `jax-installs` and the installer key from the box and confirm refused. Set `PasswordAuthentication no` (bots start guessing within minutes). The customer runs `sudo systemctl disable --now ssh ssh.socket` on the laptop. On 24.04 the socket re-activates ssh if only the service is disabled.
 
+## Bot is up but not answering
+
+**First check: the usage-limit menu.** When the owner's Claude plan hits its
+5-hour or weekly limit, Claude Code opens a "What do you want to do?" menu that
+blocks every message. tmux, claude and the channel plugin all look healthy, and
+the menu stays open after the limit resets and after the owner buys credits.
+
+`chassis/scripts/usage-limit-watch.sh` handles it within about 5 minutes: it DMs
+the owner once with the reset time, checks whether Claude answers again, then
+presses Escape and has the bot catch up. Log:
+`~<bot>/.behalfbot/logs/usage-limit-watch.log`.
+
+By hand, as the bot user:
+
+```bash
+tmux capture-pane -p -t <bot>-discord | tail -15
+tmux send-keys -t <bot>-discord Escape
+```
+
+**Only ever press Escape on that menu.** Enter or a number can buy credits or
+upgrade the owner's plan.
+
+Installs set up before this shipped need it turned on once, as root on the
+server. The bot keeps running:
+
+```bash
+su - <bot> -c 'git -C ~/behalfbot pull --ff-only && bash ~/behalfbot/chassis/scripts/enable-usage-limit-watch.sh'
+```
+
+It prints `<bot>-discord: on`. The old start script is kept next to the new one
+as `.bak`.
