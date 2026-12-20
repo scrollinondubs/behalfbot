@@ -428,7 +428,8 @@ customer `.env`, and prints plain progress, never a value:
    server as soon as the oneshot exits) and `<bot>-discord.timer` (every 5
    minutes). Without systemd it says so and starts the session once.
    Every 5 minutes the same script also runs `usage-limit-watch.sh`, which
-   handles Claude's usage-limit menu (see "Bot is up but not answering").
+   handles Claude's usage-limit menu (see "Bot is up but not answering"), and
+   `conversation-tidy.sh` (see "Keeping the conversation small").
 
 Then the login. It prints what comes next and waits for Enter:
 
@@ -545,3 +546,42 @@ su - <bot> -c 'git -C ~/behalfbot pull --ff-only && bash ~/behalfbot/chassis/scr
 
 It prints `<bot>-discord: on`. The old start script is kept next to the new one
 as `.bak`.
+
+## Keeping the conversation small
+
+Claude re-reads the whole conversation at every step, so a session that never
+starts fresh gets more expensive every day. One install reached 680k tokens in
+8 days; a single message after a quiet spell then cost about USD 4.10, and three
+of them used most of the owner's USD 20 of credits (behalfbot#381).
+
+`chassis/scripts/conversation-tidy.sh` runs every 5 minutes from
+`~/<bot>-discord-up.sh` and does two things, without restarting anything:
+
+- **Limit.** Types `/autocompact 200k`, so Claude summarizes the conversation at
+  200k tokens instead of near 1M. No model call.
+- **Nightly clear.** From 04:00 server time, once the chat has been quiet for 30
+  minutes, it asks the bot to save its notes. Once they are saved it types
+  `/clear`. No notes, or the owner keeps writing: nothing is cleared that night.
+
+Log: `~<bot>/.behalfbot/logs/conversation-tidy.log`. The owner can change both in
+`~/.behalfbot/.env`, with no restart:
+
+```
+CONVERSATION_LIMIT=200k
+CONVERSATION_CLEAR_HOUR=4
+```
+
+Either takes `off`.
+
+**Never restart a container install to get a fresh conversation.** The session
+container runs with `--rm`, so everything outside the mounted folders is deleted.
+Type `/clear` in the tmux session instead.
+
+Installs set up before this shipped need it turned on once, as root on the
+server. The bot keeps running:
+
+```bash
+su - <bot> -c 'git -C ~/behalfbot pull --ff-only && bash ~/behalfbot/chassis/scripts/enable-conversation-tidy.sh'
+```
+
+It prints `<bot>-discord: on`.

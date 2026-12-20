@@ -25,6 +25,9 @@ on:
       - 'chassis/scripts/owner-notice.sh'
       - 'chassis/scripts/enable-usage-limit-watch.sh'
       - 'chassis/scripts/test-usage-limit-watch.sh'
+      - 'chassis/scripts/conversation-tidy.sh'
+      - 'chassis/scripts/enable-conversation-tidy.sh'
+      - 'chassis/scripts/test-conversation-tidy.sh'
       - 'chassis/scripts/key-intake.py'
       - 'chassis/scripts/_env.sh'
       - 'chassis/scripts/resolve-plugin-root.sh'
@@ -126,6 +129,9 @@ on:
       - 'chassis/scripts/owner-notice.sh'
       - 'chassis/scripts/enable-usage-limit-watch.sh'
       - 'chassis/scripts/test-usage-limit-watch.sh'
+      - 'chassis/scripts/conversation-tidy.sh'
+      - 'chassis/scripts/enable-conversation-tidy.sh'
+      - 'chassis/scripts/test-conversation-tidy.sh'
       - 'chassis/scripts/key-intake.py'
       - 'chassis/scripts/_env.sh'
       - 'chassis/scripts/resolve-plugin-root.sh'
@@ -853,3 +859,14 @@ jobs:
       # sent to an open menu, and the session is woken when the limit is over.
       - run: sudo apt-get update && sudo apt-get install -y tmux xxd
       - run: bash chassis/scripts/test-usage-limit-watch.sh
+
+  conversation-tidy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # A channel session that never starts fresh makes every message expensive
+      # (behalfbot#381). Real tmux with a fake Claude screen: the limit is typed
+      # once, /clear is only sent after the bot saved its notes, and nothing is
+      # ever typed into a busy session or a menu.
+      - run: sudo apt-get update && sudo apt-get install -y tmux
+      - run: bash chassis/scripts/test-conversation-tidy.sh

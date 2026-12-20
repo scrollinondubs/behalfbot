@@ -75,7 +75,7 @@
 
 ## 7. Channel state is orthogonal to conversation state
 
-**Anti-pattern:** assuming `/clear` only resets the conversation. It also detaches the Discord channel binding — inbound messages keep arriving, nothing inside Claude Code is listening.
+**Anti-pattern:** assuming `/clear` only resets the conversation. It also detaches the Discord channel binding — inbound messages keep arriving, nothing inside Claude Code is listening. (Seen on V1. Not on Claude Code 2.1.333, see lesson 8 in `LESSONS_FROM_V1.md`.)
 
 **Do this instead:** keepalive watchdog re-establishes the channel pairing after any reset. Treat channel pairing as its own piece of state; don't entangle it with conversation lifecycle.
 
