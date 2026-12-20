@@ -46,7 +46,8 @@ box() {
     echo "ENABLED=yes" >"$BOX/etc/ufw/ufw.conf"
     (umask 077; printf 'CHASSIS_PRINCIPAL_USER_ID=123456789012345678\nCHASSIS_CONTROL_CHANNEL_IDS=223456789012345678\nOPENAI_API_KEY=%s\n' "$SECRET" >"$CU/.env")
     printf 'identity:\n  principal:\n    full_name: Ana\n  assistant:\n    name: Zoe\nsecond_brain:\n  backend: notion\n  map:\n    doc_id: "abc123"   # the map\n' >"$CU/chassis.config.yaml"
-    printf '## local-backup\ngather: ${CHASSIS_ROOT}/scripts/pg-backup.sh\n' >"$CU/HEARTBEATS.md"
+    # The example block is copied from HEARTBEATS.md.template. It is not a job.
+    printf '## Format example (no real heartbeat)\n\n```yaml\ngather: ${CHASSIS_HOME}/chassis/scripts/gather-template.sh\n```\n\n## local-backup (nightly)\n\n```yaml\ngather: ${CHASSIS_ROOT}/scripts/pg-backup.sh\n```\n' >"$CU/HEARTBEATS.md"
     printf 'bash conversation-tidy.sh\nbash usage-limit-watch.sh\n' >"$HOME/zoe-discord-up.sh"
     python3 "$SRC/hydrate-claude-md.py" --customer-home "$CU" >/dev/null
     python3 "$SRC/bootstrap-claude-project.py" --customer-home "$CU" --memory-dir "$BOX/mem" --skip-plugin-install >/dev/null
@@ -80,9 +81,10 @@ box; sed -i.x 's/"abc123"/""/' "$CU/chassis.config.yaml"; gap second-brain
 box; touch "$BOX/notimer"; gap keep-alive
 box; echo zoe-discord >"$BOX/down"; gap keep-alive
 box; echo behalfbot >"$BOX/down"; gap scheduled-jobs
-box; printf '## local-backup\ngather: ${CHASSIS_HOME}/chassis/scripts/x.sh\n' >"$CU/HEARTBEATS.md"; gap job-paths
+box; sed -i.x 's/CHASSIS_ROOT}/CHASSIS_HOME}\/chassis/' "$CU/HEARTBEATS.md"; gap job-paths
 box; echo 'bash usage-limit-watch.sh' >"$HOME/zoe-discord-up.sh"; gap small-conversation
 box; echo 'bash conversation-tidy.sh' >"$HOME/zoe-discord-up.sh"; gap usage-limit
+box; mkdir -p "$CU/logs"; echo "2026-12-20 zoe: conversation limit saved but NOT in effect: x" >"$CU/logs/conversation-tidy.log"; gap small-conversation
 box; printf '## morning-briefing\n' >"$CU/HEARTBEATS.md"; gap backup
 box; touch "$BOX/sshpw"; gap ssh-keys-only
 box; echo "ENABLED=no" >"$BOX/etc/ufw/ufw.conf"; gap firewall
