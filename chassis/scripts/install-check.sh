@@ -102,8 +102,10 @@ if ! running behalfbot-vaultwarden; then
     missing vault "Vaultwarden is not running" "$VAULT_FIX"
 elif ! docker exec "$SESSION" python3 /app/customer/scripts/vault.py check >/dev/null 2>&1; then
     missing vault "Vaultwarden is running, but the bot cannot open it" "$VAULT_FIX"
+elif ! grep -q 'vault.py sync' "${UP:-/dev/null}"; then
+    missing vault "the bot can open Vaultwarden, but its keys are not kept in step with it" "$VAULT_FIX"
 else
-    ok vault "running, and the bot can open it (it still loads its keys from .env)"
+    ok vault "running, and the bot's keys are kept in step with it"
 fi
 
 # --- second brain ----------------------------------------------------------------

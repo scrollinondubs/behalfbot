@@ -4,8 +4,8 @@
   vault.py list            names only
   vault.py get <name>      prints the value: use it in a command, never in chat
   vault.py put <name>      saves the one-line value read from stdin, new or changed
-  vault.py import          saves many: {"name": "value"} as JSON on stdin. One
-                           login for all of them. Prints the names
+  vault.py sync            keeps the vault and the key files in step, prints the
+                           names that changed. See sync() for the rules
   vault.py check           exits 0 when the vault opens
   vault.py register        used by vault-setup.sh: creates the owner's account.
                            Reads {"admin_token"} as JSON on stdin
@@ -31,6 +31,7 @@ import hmac
 import http.cookiejar
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -225,9 +226,119 @@ class Vault:
             raise VaultError(f"{name} did not read back the same")
 
 
+# --- the key files the bot loads -------------------------------------------------------
+
+LINE = re.compile(r"^((?:export )?)([A-Z][A-Z0-9_]*)=(.*)$")
+SECRET = re.compile(r"TOKEN|KEY|SECRET|PASS|PAT$|WEBHOOK|CREDENTIAL")
+# Never written from the vault: these would switch the bot from the owner's
+# Claude plan to paid API use, or to another endpoint (see bake-env.sh).
+NEVER = re.compile(r"^(ANTHROPIC_|CLAUDE_)")
+
+
+def key_files() -> list[Path]:
+    home = LOGIN.parent.parent.parent
+    return [home / ".env", Path(os.environ.get("VAULT_BOT_ENV") or Path.home() / ".claude/channels/discord/.env")]
+
+
+def unquote(text: str) -> str:
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] == "'":
+        return text[1:-1].replace("'\\''", "'")
+    return text[1:-1] if len(text) >= 2 and text[0] == text[-1] == '"' else text
+
+
+def quote(value: str) -> str:
+    # The container's entrypoint sources this file, so it has to be shell-safe.
+    return value if re.fullmatch(r"[A-Za-z0-9_./:@%+,=-]+", value) else "'" + value.replace("'", "'\\''") + "'"
+
+
+def read_keys(path: Path) -> dict[str, str]:
+    """Secrets in one file. Empty keys, <PLACEHOLDER>s and ${REFERENCES} are not."""
+    out = {}
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            m = LINE.match(line.strip())
+            value = unquote(m.group(3)) if m else ""
+            if m and SECRET.search(m.group(2)) and value and not value.startswith("<") and "${" not in value:
+                out[m.group(2)] = value
+    return out
+
+
+def write_keys(path: Path, changes: dict[str, str]) -> None:
+    """Change or add keys in place: every other line stays exactly as it is."""
+    left, lines = dict(changes), []
+    for line in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
+        m = LINE.match(line.strip())
+        if m and m.group(2) in changes:
+            line = f"{m.group(1)}{m.group(2)}={quote(changes[m.group(2)])}"
+            left.pop(m.group(2), None)
+        lines.append(line)
+    lines += [f"{k}={quote(v)}" for k, v in left.items()]
+    tmp = path.with_name(path.name + ".vault.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+
+
+def sync(vault: Vault) -> list[str]:
+    """Vault and key files, kept the same. The bot loads the files, as on every
+    install; the vault is where a key belongs. For each key, by what changed
+    since the last sync:
+      only the vault      -> written to the file that has it, or to .env
+      only a file         -> saved in the vault (the key form and people write there)
+      both, or never seen -> the vault wins
+    A key that is gone from one side is never deleted from the other.
+    """
+    # A keyed hash, so this file gives nothing away about the values.
+    def mark(value: str) -> str:
+        return hmac.new(vault.keys[1], value.encode(), hashlib.sha256).hexdigest()
+
+    state_file = LOGIN.with_name("synced.json")
+    try:
+        seen = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        seen = {}
+    paths = key_files()
+    files = {p: read_keys(p) for p in paths}
+    stored: dict[str, str] = {}
+    for item in vault.items():
+        secret = (item["raw"].get("login") or {}).get("password")
+        if secret and re.fullmatch(r"[A-Z][A-Z0-9_]*", item["name"]):
+            if item["name"] in stored:
+                raise VaultError(f"there are two items called {item['name']}, remove the extra one in the web vault")
+            stored[item["name"]] = decrypt(secret, vault.item_keys(item["raw"])).decode()
+
+    changed, updates = [], {p: {} for p in paths}
+    for name in sorted(set(stored) | {k for keys in files.values() for k in keys}):
+        have = {p: keys[name] for p, keys in files.items() if name in keys}
+        edited = [v for v in have.values() if name in seen and mark(v) != seen[name]]
+        in_vault = stored.get(name)
+        if in_vault is None or (edited and mark(in_vault) == seen[name]):
+            value = edited[0] if edited else next(iter(have.values()))
+            vault.put(name, value)
+            changed.append(f"{name} (saved in the vault)")
+        else:
+            value = in_vault
+        if not NEVER.match(name) and "\n" not in value:
+            for p in have or [paths[0]]:
+                if have.get(p) != value:
+                    updates[p][name] = value
+        seen[name] = mark(value)
+    for p, todo in updates.items():
+        if todo:
+            write_keys(p, todo)
+            changed += [f"{name} (written to {p.name})" for name in todo]
+    tmp = state_file.with_name("synced.tmp")
+    tmp.write_text(json.dumps(seen), encoding="utf-8")
+    tmp.chmod(0o600)
+    os.replace(tmp, state_file)
+    return changed
+
+
 def main(argv: list[str]) -> int:
     command, name = (argv + ["", ""])[:2]
-    if command not in ("list", "get", "put", "import", "check", "register") or (command in ("get", "put") and not name):
+    if command not in ("list", "get", "put", "sync", "check", "register") or (command in ("get", "put") and not name):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 1
     if not LOGIN.is_file():
@@ -243,12 +354,10 @@ def main(argv: list[str]) -> int:
             if not value or "\n" in value:
                 raise VaultError("the value must be one line on stdin")
             vault.open().put(name, value)
-        elif command == "import":
-            wanted = json.load(sys.stdin)
-            vault.open()
-            for key, value in wanted.items():
-                vault.put(key, value)
-                print(key)
+            sync(vault)
+        elif command == "sync":
+            for change in sync(vault.open()):
+                print(change)
         elif command == "get":
             found = vault.open().get(name)
             if found is None:

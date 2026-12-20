@@ -90,7 +90,7 @@ All MCP servers registered in `.mcp.json`. See `docs/mcp-setup.md` for setup. De
 | `{{SECOND_BRAIN_BACKEND}}` | Notes — `siyuan` OR `notion` |
 | `discord` (via plugin) | Channel communication (not an MCP — wired via Claude Code's discord plugin) |
 
-**Keys** live in this install's own Vaultwarden, once `scripts/vault.py` exists (`vault-setup.sh` puts it there): `python3 /app/customer/scripts/vault.py list | get <name> | put <name>`. Save every new key there with `put`, value on stdin. Use `get` inside a command and never print its output.
+**Keys** live in this install's own Vaultwarden, once `scripts/vault.py` exists (`vault-setup.sh` puts it there): `python3 /app/customer/scripts/vault.py list | get <name> | put <name>`. Save every new key there with `put`, value on stdin: it reaches `.env` by itself. Use `get` inside a command and never print its output.
 
 Plus opt-in MCPs per `chassis.config.yaml.modules.*` flags. See `docs/mcp-setup.md` for the full list.
 

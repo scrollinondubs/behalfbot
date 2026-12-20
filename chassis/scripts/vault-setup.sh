@@ -8,16 +8,17 @@
 #   1. starts Vaultwarden, reachable only from this server
 #   2. asks for an email and a new master password, and creates the account
 #   3. gives the bot its way in (scripts/vault.py)
-#   4. copies the keys in the bot's .env into the vault and reads each one back
+#   4. copies the bot's keys into the vault, reads each one back, and from then
+#      on keeps the vault and the bot's key files in step every 5 minutes
 #
 # The bot has to open the vault by itself at night, so the master password is
 # kept on this server in a file only the bot's user can read. The vault is
 # therefore for the bot's keys. It is not the place for the owner's own
 # passwords, and the script says so.
 #
-# The .env stays: the bot loads its keys from there. The vault is the place
-# keys are kept, listed and changed. Does not restart the bot. Safe to run
-# again: it updates what changed. Prints key names, never values.
+# Same model as the reference install: the vault is where keys are kept and
+# changed, and the bot loads them from a file only its user can read. Does not
+# restart the bot. Safe to run again. Prints key names, never values.
 #
 # Exit: 0 done, 1 something failed. Tests: chassis/scripts/test-vault-setup.sh
 
@@ -95,31 +96,30 @@ if ! reason="$(vault check </dev/null 2>&1)"; then
 fi
 echo "   the bot can open the vault"
 
-echo "4. Copying the bot's keys into the vault"
-# Names that look like secrets. Skips empty keys, unfilled <PLACEHOLDER>s and
-# ${REFERENCES} to other keys.
-copied="$(python3 - "$CU/.env" "$HOME/.claude/channels/discord/.env" <<'E' | vault import 2>&1
-import json, re, sys
-out = {}
-for path in sys.argv[1:]:
-    try:
-        lines = open(path, encoding="utf-8").read().splitlines()
-    except OSError:
-        continue
-    for line in lines:
-        m = re.match(r"^(?:export )?([A-Z][A-Z0-9_]*)=(.*)$", line.strip())
-        if not m or not re.search(r"TOKEN|KEY|SECRET|PASS|PAT$|WEBHOOK|CREDENTIAL", m.group(1)):
-            continue
-        value = re.sub(r"^([\"'])(.*)\1$", r"\2", m.group(2).strip())
-        if value and not value.startswith("<") and "${" not in value:
-            out[m.group(1)] = value
-print(json.dumps(out))
-E
-)" || fail "not every key was saved: $(tail -1 <<<"$copied")"
-sed 's/^/   /' <<<"$copied"
+echo "4. Bringing the bot's keys and the vault in step"
+changes="$(vault sync </dev/null 2>&1)" || fail "not every key was saved: $(tail -1 <<<"$changes")"
+[[ -z "$changes" ]] || sed 's/^/   /' <<<"$changes"
+count="$(vault list </dev/null | grep -c .)"
+# From now on ~/<bot>-discord-up.sh does this every 5 minutes.
+UP="$HOME/$SESSION-up.sh"
+if [[ -f "$UP" ]] && ! grep -q 'vault.py sync' "$UP"; then
+    at="$(grep -n 'tmux has-session' "$UP" | head -1 | cut -d: -f1)"
+    [[ -n "$at" ]] || fail "no 'tmux has-session' line in $UP, so the keys would not stay in step"
+    {
+        head -n "$((at - 1))" "$UP"
+        echo "# Keep the bot's keys the same as in its vault."
+        echo "docker exec $SESSION python3 /app/customer/scripts/vault.py sync >/dev/null 2>&1"
+        tail -n "+$at" "$UP"
+    } >"$UP.new"
+    bash -n "$UP.new" || { rm -f "$UP.new"; fail "could not edit $UP"; }
+    chmod 755 "$UP.new"
+    cp -p "$UP" "$UP.bak-vault" && mv "$UP.new" "$UP" || fail "could not edit $UP"
+fi
 
 echo
-echo "Done. $(grep -c . <<<"$copied") keys are in the vault, each one read back and checked."
+echo "Done. $count keys are in the vault, each one read back and checked."
+echo "Change a key in the vault and the bot's key file follows within 5 minutes."
+echo "The bot itself uses it from its next start."
 echo "Keep the master password somewhere safe of your own. To look inside from your"
 echo "computer, run this there, leave it open, and go to http://localhost:8222"
 echo "  ssh -L 8222:localhost:8222 root@<this server's address>"

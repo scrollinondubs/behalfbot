@@ -546,17 +546,22 @@ su - <bot> -c 'bash ~/behalfbot/chassis/scripts/vault-setup.sh'
 ```
 
 It starts Vaultwarden (reachable only from the server), asks for an email and a
-new master password, creates the account, copies the keys from the bot's `.env`
-into the vault and reads each one back. It prints key names, never values, and
-does not restart the bot. Running it again updates changed keys.
+new master password, creates the account, copies the bot's keys into the vault
+and reads each one back. It prints key names, never values, and does not restart
+the bot. From then on the vault and the bot's key files are kept in step every 5
+minutes, in both directions: the key form still writes to `.env`, and the vault
+picks it up. If both changed, the vault wins. Nothing is ever deleted.
 
 Tell the owner two things:
 
 - **The bot can open this vault by itself**, so its password is on the server in a
   file only the bot's user can read. It is not a place for the owner's own
   passwords, and the master password must be a new one.
-- **The bot still loads its keys from `.env`.** A key changed in the vault has to be
-  changed there too.
+- **To change a key, change it in the vault.** The bot's key file follows within 5
+  minutes, and the bot itself uses it from its next start.
+
+This is how the reference install works too: the vault is the source, and the
+bot loads its keys from a file on the server that only its user can read.
 
 The owner can look inside from their own computer: `ssh -L 8222:localhost:8222
 root@<ip>`, then http://localhost:8222.

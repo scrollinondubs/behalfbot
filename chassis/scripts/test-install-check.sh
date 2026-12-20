@@ -48,7 +48,7 @@ box() {
     printf 'identity:\n  principal:\n    full_name: Ana\n  assistant:\n    name: Zoe\nsecond_brain:\n  backend: notion\n  map:\n    doc_id: "abc123"   # the map\n' >"$CU/chassis.config.yaml"
     # The example block is copied from HEARTBEATS.md.template. It is not a job.
     printf '## Format example (no real heartbeat)\n\n```yaml\ngather: ${CHASSIS_HOME}/chassis/scripts/gather-template.sh\n```\n\n## local-backup (nightly)\n\n```yaml\ngather: ${CHASSIS_ROOT}/scripts/pg-backup.sh\n```\n' >"$CU/HEARTBEATS.md"
-    printf 'bash conversation-tidy.sh\nbash usage-limit-watch.sh\n' >"$HOME/zoe-discord-up.sh"
+    printf 'bash conversation-tidy.sh\nbash usage-limit-watch.sh\nvault.py sync\n' >"$HOME/zoe-discord-up.sh"
     python3 "$SRC/hydrate-claude-md.py" --customer-home "$CU" >/dev/null
     python3 "$SRC/bootstrap-claude-project.py" --customer-home "$CU" --memory-dir "$BOX/mem" --skip-plugin-install >/dev/null
 }
@@ -76,14 +76,15 @@ box; sed -i.x '/^CHASSIS_CONTROL/d' "$CU/.env"; gap kill-switch
 box; chmod 644 "$CU/.env"; gap keys-private
 box; echo behalfbot-vaultwarden >"$BOX/down"; gap vault
 box; touch "$BOX/novault"; gap vault
+box; sed -i.x '/vault.py/d' "$HOME/zoe-discord-up.sh"; gap vault
 box; touch "$BOX/nobrain"; gap second-brain
 box; sed -i.x 's/"abc123"/""/' "$CU/chassis.config.yaml"; gap second-brain
 box; touch "$BOX/notimer"; gap keep-alive
 box; echo zoe-discord >"$BOX/down"; gap keep-alive
 box; echo behalfbot >"$BOX/down"; gap scheduled-jobs
 box; sed -i.x 's/CHASSIS_ROOT}/CHASSIS_HOME}\/chassis/' "$CU/HEARTBEATS.md"; gap job-paths
-box; echo 'bash usage-limit-watch.sh' >"$HOME/zoe-discord-up.sh"; gap small-conversation
-box; echo 'bash conversation-tidy.sh' >"$HOME/zoe-discord-up.sh"; gap usage-limit
+box; printf 'bash usage-limit-watch.sh\nvault.py sync\n' >"$HOME/zoe-discord-up.sh"; gap small-conversation
+box; printf 'bash conversation-tidy.sh\nvault.py sync\n' >"$HOME/zoe-discord-up.sh"; gap usage-limit
 box; mkdir -p "$CU/logs"; echo "2026-12-20 zoe: conversation limit saved but NOT in effect: x" >"$CU/logs/conversation-tidy.log"; gap small-conversation
 box; printf '## morning-briefing\n' >"$CU/HEARTBEATS.md"; gap backup
 box; touch "$BOX/sshpw"; gap ssh-keys-only
@@ -91,7 +92,7 @@ box; echo "ENABLED=no" >"$BOX/etc/ufw/ufw.conf"; gap firewall
 box; touch "$BOX/reboot"; gap updates
 
 echo "3. what an owner may turn down"
-box; echo 'bash conversation-tidy.sh' >"$HOME/zoe-discord-up.sh"; mkdir -p "$CU/state/install-check"
+box; printf 'bash conversation-tidy.sh\nvault.py sync\n' >"$HOME/zoe-discord-up.sh"; mkdir -p "$CU/state/install-check"
 echo "usage-limit 2026-12-19 watches it themselves" >"$CU/state/install-check/waived"; run
 check "shown as skipped, READY" '[[ $rc -eq 0 ]] && grep -q "skipped  usage-limit: 2026-12-19 watches" <<<"$out"'
 echo "usage-limit" >"$CU/state/install-check/waived"; run
