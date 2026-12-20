@@ -535,6 +535,37 @@ Proven on Martina/Lili, 2026-12-13 (WSL2 laptop -> Hetzner CX-class box, about 1
 7. **Verify with the bot**: ask it where it runs and something only its memory holds.
 8. **Handoff**: remove the operator key, the sudoers file and the pull key from the laptop. Swap the forwarding-only line for the customer's full key on root. The customer runs `ssh root@<ip>` themselves. Then remove `jax-installs` and the installer key from the box and confirm refused. Set `PasswordAuthentication no` (bots start guessing within minutes). The customer runs `sudo systemctl disable --now ssh ssh.socket` on the laptop. On 24.04 the socket re-activates ssh if only the service is disabled.
 
+## 9. Vault
+
+Every install has its own Vaultwarden, for the bot's keys. **The owner sets it
+up**, because it asks for the master password and nobody else should see that.
+In their own terminal, on the server, as root:
+
+```bash
+su - <bot> -c 'bash ~/behalfbot/chassis/scripts/vault-setup.sh'
+```
+
+It starts Vaultwarden (reachable only from the server), asks for an email and a
+new master password, creates the account, copies the keys from the bot's `.env`
+into the vault and reads each one back. It prints key names, never values, and
+does not restart the bot. Running it again updates changed keys.
+
+Tell the owner two things:
+
+- **The bot can open this vault by itself**, so its password is on the server in a
+  file only the bot's user can read. It is not a place for the owner's own
+  passwords, and the master password must be a new one.
+- **The bot still loads its keys from `.env`.** A key changed in the vault has to be
+  changed there too.
+
+The owner can look inside from their own computer: `ssh -L 8222:localhost:8222
+root@<ip>`, then http://localhost:8222.
+
+The bot uses `python3 /app/customer/scripts/vault.py list | get <name> | put <name>`.
+
+`rbw` in images up to December 2026 does not work: `rbw-agent` was never copied in.
+`hydrate-env-from-vw.sh` needs it, so it needs a newer image. `vault.py` does not.
+
 ## Bot is up but not answering
 
 **First check: the usage-limit menu.** When the owner's Claude plan hits its

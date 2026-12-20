@@ -20,7 +20,7 @@ if [[ "$1" == inspect ]]; then
     name="${@: -1}"
     grep -qx "$name" "$BOX/down" 2>/dev/null && { echo false; exit 0; }
     echo true
-elif [[ "$*" == *"rbw sync"* ]]; then [[ ! -e "$BOX/novault" ]]
+elif [[ "$*" == *"vault.py check"* ]]; then [[ ! -e "$BOX/novault" ]]
 elif [[ "$*" == *python3* ]]; then
     cat >/dev/null
     if [[ -e "$BOX/nobrain" ]]; then echo "SKIP|NOTION_API_TOKEN not set"; else echo "PASS|Notion API reached"; fi
