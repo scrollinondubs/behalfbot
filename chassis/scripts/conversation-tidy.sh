@@ -190,6 +190,14 @@ if [[ -e "$STATE/fresh" ]] && ! grep -qE '^(← |● |⏺ )' <<<"$(screen -S -20
     exit 0
 fi
 
+# Out of usage: the request would only run into the limit again, and the owner
+# would be told about it every night.
+if grep -qE 'hit your .*limit' <<<"$(screen | grep -v '^[[:space:]]*$' | tail -8)"; then
+    log "at the usage limit, not asking for notes tonight"
+    finish_for_today
+    exit 0
+fi
+
 rm -f "$NOTES" "$STATE/fresh"
 send "$ASK" || exit 0
 echo "$now" >"$STATE/asked"
