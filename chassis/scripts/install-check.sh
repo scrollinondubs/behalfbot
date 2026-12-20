@@ -154,12 +154,16 @@ else
 fi
 if [[ ! -r "$CU/HEARTBEATS.md" ]]; then
     missing job-paths "no HEARTBEATS.md" "re-run bootstrap"
-elif grep -qE '^gather:.*\$\{?CHASSIS_HOME\}?/chassis/scripts' "$CU/HEARTBEATS.md"; then
+elif [[ -n "$(awk '/^## / { job = ($2 ~ /^[a-z0-9_-]+$/); yaml = 0 } /^```/ { yaml = job && /^```yaml/; next }
+    yaml && /^gather:.*[$][{]?CHASSIS_HOME[}]?\/chassis\/scripts/' "$CU/HEARTBEATS.md")" ]]; then
+    # Only real jobs, read the way the dispatcher does: the file also has examples.
     missing job-paths "jobs in HEARTBEATS.md use \${CHASSIS_HOME}/chassis/scripts, which the container does not have" "replace it with \${CHASSIS_ROOT}/scripts"
 else
     ok job-paths "scheduled jobs point at files the container has"
 fi
-if grep -q conversation-tidy.sh "${UP:-/dev/null}"; then
+if [[ "$(grep 'conversation limit' "$CU/logs/conversation-tidy.log" 2>/dev/null | tail -1)" == *"NOT in effect"* ]]; then
+    missing small-conversation "the size limit is set, but another setting overrides it" "look for CLAUDE_CODE_AUTO_COMPACT_WINDOW or --autocompact where the bot is started"
+elif grep -q conversation-tidy.sh "${UP:-/dev/null}"; then
     ok small-conversation "the size limit and nightly clear are on"
 else
     missing small-conversation "the conversation grows without a limit, so messages get expensive" "bash $DIR/enable-conversation-tidy.sh"

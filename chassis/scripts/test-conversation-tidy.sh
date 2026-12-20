@@ -123,6 +123,9 @@ check "outside the hours: no request" '[[ "$(count "nightly tidy")" == 0 ]]'
 start; tidy; CONVERSATION_QUIET=600 tidy; CONVERSATION_QUIET=600 tidy
 check "recent talk: no request" '[[ "$(count "nightly tidy")" == 0 ]]'
 
+start; say "  ⎿  You've hit your weekly limit · resets Dec 21, 11am (UTC)"; tidy; tidy; tidy
+check "out of usage: no request" '[[ "$(count "nightly tidy")" == 0 ]] && logged "at the usage limit"'
+
 echo "7. a /clear that does not clear is tried once"
 start; tidy; tidy; touch "$STATE/notes-saved" "$T/no-clear"; tidy; tidy; tidy
 check "one /clear and a log line" '[[ "$(count "^/clear")" == 1 ]] && logged "please check"'
