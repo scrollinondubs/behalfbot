@@ -228,6 +228,9 @@ on:
       - '.github/workflows/shell-tests.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   operator-inbox:
     runs-on: ubuntu-latest

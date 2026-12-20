@@ -97,13 +97,15 @@ if [[ -z "$open_files" ]]; then
 else
     missing keys-private "other users can read $open_files" "chmod 600 $open_files"
 fi
-VAULT_FIX="no setup script yet, see behalfbot#371"
+VAULT_FIX="the owner runs: bash $DIR/vault-setup.sh"
 if ! running behalfbot-vaultwarden; then
     missing vault "Vaultwarden is not running" "$VAULT_FIX"
-elif ! docker exec "$SESSION" rbw sync >/dev/null 2>&1; then
+elif ! docker exec "$SESSION" python3 /app/customer/scripts/vault.py check >/dev/null 2>&1; then
     missing vault "Vaultwarden is running, but the bot cannot open it" "$VAULT_FIX"
+elif ! grep -q 'vault.py sync' "${UP:-/dev/null}"; then
+    missing vault "the bot can open Vaultwarden, but its keys are not kept in step with it" "$VAULT_FIX"
 else
-    ok vault "running, and the bot can open it"
+    ok vault "running, and the bot's keys are kept in step with it"
 fi
 
 # --- second brain ----------------------------------------------------------------

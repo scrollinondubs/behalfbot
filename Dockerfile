@@ -55,10 +55,10 @@ RUN set -eux; \
         PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig \
         cargo install --locked --version "$RBW_VERSION" rbw \
             --target aarch64-unknown-linux-gnu --root /rbw-out; \
-        aarch64-linux-gnu-strip /rbw-out/bin/rbw; \
+        aarch64-linux-gnu-strip /rbw-out/bin/rbw /rbw-out/bin/rbw-agent; \
     else \
         cargo install --locked --version "$RBW_VERSION" rbw --root /rbw-out; \
-        strip /rbw-out/bin/rbw; \
+        strip /rbw-out/bin/rbw /rbw-out/bin/rbw-agent; \
     fi
 
 # ---------- stage 2: runtime image -------------------------------------------
@@ -313,8 +313,9 @@ RUN if [ "${INSTALLER_UID}" != "${MACOS_INSTALLER_UID}" ]; then \
             --shell /bin/bash --no-create-home --home-dir /home/chassis installer; \
     fi
 
-# Bring in rbw from the builder stage.
-COPY --from=rbw-builder /rbw-out/bin/rbw /usr/local/bin/rbw
+# Bring in rbw from the builder stage. rbw does nothing without rbw-agent:
+# images that had only the first could never open a vault (behalfbot#371).
+COPY --from=rbw-builder /rbw-out/bin/rbw /rbw-out/bin/rbw-agent /usr/local/bin/
 
 # /home/chassis ownership, made explicit rather than assumed.
 # `useradd --create-home` above only takes ownership of the home dir if it
