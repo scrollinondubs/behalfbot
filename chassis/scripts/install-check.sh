@@ -103,7 +103,7 @@ if ! running behalfbot-vaultwarden; then
 elif ! docker exec "$SESSION" python3 /app/customer/scripts/vault.py check >/dev/null 2>&1; then
     missing vault "Vaultwarden is running, but the bot cannot open it" "$VAULT_FIX"
 else
-    ok vault "running, and the bot can open it"
+    ok vault "running, and the bot can open it (it still loads its keys from .env)"
 fi
 
 # --- second brain ----------------------------------------------------------------
