@@ -28,6 +28,11 @@ on:
       - 'chassis/scripts/conversation-tidy.sh'
       - 'chassis/scripts/enable-conversation-tidy.sh'
       - 'chassis/scripts/test-conversation-tidy.sh'
+      - 'chassis/scripts/install-check.sh'
+      - 'chassis/scripts/test-install-check.sh'
+      - 'chassis/scripts/hydrate-claude-md.py'
+      - 'chassis/scripts/bootstrap-claude-project.py'
+      - 'chassis/claude-settings.json.template'
       - 'chassis/scripts/key-intake.py'
       - 'chassis/scripts/_env.sh'
       - 'chassis/scripts/resolve-plugin-root.sh'
@@ -132,6 +137,11 @@ on:
       - 'chassis/scripts/conversation-tidy.sh'
       - 'chassis/scripts/enable-conversation-tidy.sh'
       - 'chassis/scripts/test-conversation-tidy.sh'
+      - 'chassis/scripts/install-check.sh'
+      - 'chassis/scripts/test-install-check.sh'
+      - 'chassis/scripts/hydrate-claude-md.py'
+      - 'chassis/scripts/bootstrap-claude-project.py'
+      - 'chassis/claude-settings.json.template'
       - 'chassis/scripts/key-intake.py'
       - 'chassis/scripts/_env.sh'
       - 'chassis/scripts/resolve-plugin-root.sh'
@@ -870,3 +880,11 @@ jobs:
       # ever typed into a busy session or a menu.
       - run: sudo apt-get update && sudo apt-get install -y tmux
       - run: bash chassis/scripts/test-conversation-tidy.sh
+
+  install-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Installs were handed over with parts missing (behalfbot#371). A complete
+      # install must be READY, and breaking any one part must name that part.
+      - run: bash chassis/scripts/test-install-check.sh

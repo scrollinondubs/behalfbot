@@ -209,6 +209,26 @@ The customer DMs the bot. A reply means the install works end to end.
 
 ## 6. Handoff and access removal
 
+**An install is done when this says READY, not before.** As the bot user, on the
+server, before any access comes off:
+
+```bash
+bash ~/behalfbot/chassis/scripts/install-check.sh
+```
+
+It compares the install with what every install must have: safety rules, hooks,
+kill switch, private key files, vault, second brain with a map, keep-alive,
+scheduled jobs, conversation limit, backups, and the server's SSH, firewall and
+updates. Each gap comes with its fix. It prints names, never values, so after a
+lockout (section 7) the owner can run it and paste the result.
+
+- The owner may turn a part down. Write it in
+  `~/.behalfbot/state/install-check/waived` as `<name> <date and reason>`. Safety
+  rules, guardrails and private key files cannot be skipped.
+- Do not mark the install done in the installer while it says NOT READY. Put the
+  READY line in the install's record.
+- Bootstrap finishing, or the bot answering, does not mean the install is done.
+
 Customers ask how the operator's access comes off. Offer it as an explicit last
 step rather than waiting to be asked, and do it with them:
 
