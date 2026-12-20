@@ -20,6 +20,8 @@ Semver:
 
 ### Added
 
+- **`install-check.sh` says whether a managed install is complete (behalfbot#371).** Installs were called done with no vault, and one ran on a 31-line CLAUDE.md with no hard limits, because bootstrap printed "complete" after failed and unbuilt steps. The new check compares an install with what every install must have and prints READY or the gaps with their fixes, never a value. `behalfbot-finish` runs it and lists what is still missing, and the runbook makes READY the condition for handoff. With it: `hydrate-claude-md.py --add-missing` appends the missing safety sections (Email Routing, Hard Limits, Safety) to an existing CLAUDE.md without touching the rest, and `bootstrap-claude-project.py` wires the principal-policy hook, which was shipped but never registered. Tests: `test-install-check.sh`, `test_hydrate_claude_md.py`, `test_bootstrap_claude_project.py`. **Existing managed installs:** run `install-check.sh` as the bot user.
+
 - **Realestate TripWires: listing filters, e.g. a price cap.** Criteria rules tested only zone properties, so there was no way to say "only listings up to EUR 150k". A rule with `"group": "listing"` now tests the listing itself (`price_eur`, `area_m2`): a listing that fails an enabled one never alerts, shows grey on the map with the reason under "Filtered", and never fails a zone. The map tab's criteria form shows them under "Listing filters", editable like any other rule. Test: `chassis/scripts/tests/test_realestate.py`. **Existing installs:** add a listing rule to the seed and re-run `tripwire.py add-realestate --seed ...`, or edit the record.
 
 ### Fixed

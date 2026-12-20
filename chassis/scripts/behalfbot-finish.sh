@@ -407,10 +407,27 @@ check_channels() {
     return 0
 }
 
+# Says what is still missing, so "running" is never mistaken for "finished"
+# (behalfbot#371). Not a failure of this script: the rest is set up together.
+show_open_items() {
+    local check="$CH/chassis/scripts/install-check.sh" out
+    [[ -f "$check" ]] || return 0
+    out="$(as_bot bash "$check" 2>/dev/null)"
+    if [[ "$(tail -n 1 <<<"$out")" == READY* ]]; then
+        say "Install check: everything is in place."
+        return 0
+    fi
+    say ""
+    say "$NAME is running, but the install is NOT finished. Still missing:"
+    grep '^  MISSING' <<<"$out" | sed -E 's/^  MISSING +/  - /'
+    say "$OP goes through these with you in Discord. Nothing to do here now."
+}
+
 say ""
 if restart_if_logged_in; then
     check_channels || exit 1
-    say "All done: Claude is logged in and $NAME is running."
+    say "Claude is logged in and $NAME is running."
+    show_open_items
     say "Send $NAME a message in Discord to say hello."
     exit 0
 fi
@@ -433,6 +450,7 @@ if restart_if_logged_in; then
     say "Logged in. $NAME is restarting with Discord switched on."
     check_channels || exit 1
     say "In about a minute, send $NAME a message in Discord to say hello."
+    show_open_items
 else
     say "Claude is not logged in yet. Run  sudo behalfbot-finish  again to go back to it."
 fi

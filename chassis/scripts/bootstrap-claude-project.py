@@ -12,8 +12,8 @@ Into $CUSTOMER_HOME:
                                   (chassis-owned, rewritten on every run)
   .claude/settings.json           rendered from chassis/claude-settings.json.template
                                   when absent; when present, only the
-                                  SessionStart map hook and the html-plan plugin
-                                  are added
+                                  SessionStart map hook, the principal-policy
+                                  hook and the html-plan plugin are added
   .claude/skills/software-engineering/SKILL.md   copied when absent
   .claude/skills/build-plans/SKILL.md            copied when absent
   .claude/agents/software-engineering.md         copied when absent
@@ -51,6 +51,7 @@ from _memory_store import mangle, resolve_store  # noqa: E402
 
 HTML_PLAN_PLUGIN = "html-plan@claude-community"
 MAP_HOOK_MARKER = "load-second-brain-map"
+PRINCIPAL_HOOK_MARKER = "principal-policy"
 CORE_FILES = [
     (CHASSIS_DIR / "skills" / "software-engineering.md", Path(".claude/skills/software-engineering/SKILL.md")),
     (CHASSIS_DIR / "skills" / "build-plans.md", Path(".claude/skills/build-plans/SKILL.md")),
@@ -158,6 +159,10 @@ def merge_settings(existing: dict, template: dict) -> list[str]:
         hooks = existing.setdefault("hooks", {})
         hooks.setdefault("SessionStart", []).extend(template["hooks"]["SessionStart"])
         changes.append("added SessionStart second-brain map hook")
+    if not any(PRINCIPAL_HOOK_MARKER in c for c in _commands(existing, "UserPromptSubmit")):
+        hooks = existing.setdefault("hooks", {})
+        hooks.setdefault("UserPromptSubmit", []).extend(template["hooks"]["UserPromptSubmit"])
+        changes.append("added principal-policy hook")
     markets = existing.setdefault("extraKnownMarketplaces", {})
     if "claude-community" not in markets:
         markets["claude-community"] = template["extraKnownMarketplaces"]["claude-community"]

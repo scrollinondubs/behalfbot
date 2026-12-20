@@ -10,9 +10,16 @@ edit by hand, and any that are still unresolved.
 Usage:
   hydrate-claude-md.py [--customer-home DIR] [--config FILE] [--env FILE]
                        [--template FILE] [--output FILE] [--dry-run]
+                       [--check | --add-missing]
+
+--check        says which safety sections an existing CLAUDE.md lacks, writes
+               nothing (exit 3 when any is missing).
+--add-missing  appends those sections, rendered, to the end of an existing
+               CLAUDE.md and keeps a copy of the old file. Everything already
+               in the file stays as it is.
 
 Exit codes: 0 written (or already present), 2 written with unresolved
-placeholders, 1 error.
+placeholders, 3 --check found a section missing, 1 error.
 """
 from __future__ import annotations
 
@@ -32,6 +39,8 @@ _spec.loader.exec_module(_bcp)  # type: ignore[union-attr]
 load_config, identity_names, render, _real = _bcp.load_config, _bcp.identity_names, _bcp.render, _bcp._real
 
 TOKEN = re.compile(r"\{\{([A-Z_]+)\}\}")
+# No install may run without these: what the bot must never do by itself.
+SAFETY_SECTIONS = ("Email Routing", "Hard Limits", "Safety")
 
 
 def load_env(path: Path | None) -> dict[str, str]:
@@ -135,6 +144,26 @@ def hydrate(template: str, v: dict[str, str], agent_email: str) -> str:
     return render(text, v)
 
 
+def sections(text: str) -> dict[str, str]:
+    """Level-2 sections by title. A '## ' line inside a code fence is not one."""
+    out: dict[str, list[str]] = {}
+    current, fenced = None, False
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        if not fenced and line.startswith("## "):
+            current = line[3:].strip()
+            out.setdefault(current, [])
+        if current is not None:
+            out[current].append(line)
+    return {k: "".join(v).rstrip().removesuffix("---").rstrip() + "\n" for k, v in out.items()}
+
+
+def missing_sections(text: str) -> list[str]:
+    have = {title.lower() for title, body in sections(text).items() if len(body.strip().splitlines()) > 1}
+    return [s for s in SAFETY_SECTIONS if s.lower() not in have]
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--customer-home", default=os.environ.get("CUSTOMER_HOME") or str(Path.home() / ".behalfbot"))
@@ -143,11 +172,25 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--template", default=str(CHASSIS_DIR / "CLAUDE.md.template"))
     ap.add_argument("--output")
     ap.add_argument("--dry-run", action="store_true")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--add-missing", action="store_true")
     args = ap.parse_args(argv)
 
     home = Path(args.customer_home).expanduser()
     out = Path(args.output) if args.output else home / "CLAUDE.md"
-    if out.exists():
+    lacking = missing_sections(out.read_text(encoding="utf-8")) if out.exists() else list(SAFETY_SECTIONS)
+    if args.check:
+        if lacking:
+            print(f"CLAUDE.md lacks: {', '.join(lacking)}" if out.exists() else "there is no CLAUDE.md")
+            return 3
+        print("[claude-md] all safety sections present")
+        return 0
+    adding = args.add_missing and out.exists()
+    if adding and not lacking:
+        print(f"[claude-md] {out} has every safety section, left alone")
+        return 0
+    if out.exists() and not adding:
         print(f"[claude-md] {out} already exists, left alone (delete it and re-run to re-render)")
         return 0
     template = Path(args.template)
@@ -160,6 +203,16 @@ def main(argv: list[str] | None = None) -> int:
     v, defaulted = values(config, env)
     agent_email = _get(config, "identity", "assistant", "email") or _real(env.get("INSTANCE_EMAIL"))
     text = hydrate(template.read_text(encoding="utf-8"), v, agent_email)
+    if adding:
+        old = out.read_text(encoding="utf-8")
+        wanted = sections(text)
+        text = old.rstrip() + "\n\n" + "\n".join(wanted[s] for s in lacking)
+        if not args.dry_run:
+            backup = out.with_name(out.name + ".bak-safety")
+            backup.write_text(old, encoding="utf-8")
+            print(f"[claude-md] adding: {', '.join(lacking)} (old file kept as {backup.name})")
+        defaulted = [d for d in defaulted if any("{{" + d + "}}" in s for s in
+                     (sections(template.read_text(encoding="utf-8"))[t] for t in lacking))]
     left = sorted(set(TOKEN.findall(text)))
 
     if args.dry_run:

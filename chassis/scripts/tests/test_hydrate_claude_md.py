@@ -80,6 +80,35 @@ class HydrateClaudeMd(unittest.TestCase):
         self.assertIn("left alone", out)
         self.assertEqual((self.home / "CLAUDE.md").read_text(encoding="utf-8"), "mine\n")
 
+    def test_check_names_missing_safety_sections(self):
+        self.assertEqual(self.run_main("--check")[0], 3)
+        self.assertFalse((self.home / "CLAUDE.md").exists())
+        (self.home / "CLAUDE.md").write_text(
+            "# Mine\n\n## Safety\nAsk first.\n\n```\n## Hard Limits\nan example\n```\n\n## Email Routing\n", encoding="utf-8")
+        rc, out = self.run_main("--check")
+        self.assertEqual(rc, 3)
+        self.assertIn("lacks: Email Routing, Hard Limits\n", out)
+
+    def test_add_missing_appends_and_keeps_the_owners_text(self):
+        mine = "# Mine\n\n## Safety\nMy own rule.\n"
+        (self.home / "CLAUDE.md").write_text(mine, encoding="utf-8")
+        rc, out = self.run_main("--add-missing")
+        self.assertEqual(rc, 0, out)
+        text = (self.home / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith(mine))
+        self.assertEqual(text.count("## Safety"), 1)
+        self.assertIn("without Ana & Co / Example's approval", text)
+        self.assertNotIn("{{", text)
+        self.assertNotIn("## Core Truths", text)
+        self.assertEqual((self.home / "CLAUDE.md.bak-safety").read_text(encoding="utf-8"), mine)
+        self.assertEqual(self.run_main("--check")[0], 0)
+        self.run_main("--add-missing")
+        self.assertEqual((self.home / "CLAUDE.md").read_text(encoding="utf-8"), text)
+
+    def test_fresh_render_passes_the_check(self):
+        self.run_main()
+        self.assertEqual(self.run_main("--check")[0], 0)
+
     def test_template_config_values_are_not_used(self):
         (self.home / "chassis.config.yaml").write_text(
             "identity:\n  assistant:\n    name: <agent-name>\n    email: <agent-name>@<agent-domain>\n", encoding="utf-8")

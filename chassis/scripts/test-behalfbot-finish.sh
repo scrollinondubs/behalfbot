@@ -167,11 +167,17 @@ echo "4. login detected: one restart, then none"
 runuser -u "$BOT" -- bash -c 'echo "{}" > ~/.claude/.credentials.json'
 : >"$CALLS"
 out="$(FINISH_SYSTEMD=yes finish)"; rc=$?; [[ -n "${DEBUG:-}" ]] && printf "%s\n" "$out"
-check "exits 0, says all done" '[[ $rc -eq 0 ]] && grep -q "All done" <<<"$out"'
+check "exits 0, says it is running" '[[ $rc -eq 0 ]] && grep -q "Claude is logged in and" <<<"$out"'
 check "session restarted" 'grep -q "docker $BOT .* rm -f $BOT-discord" $CALLS && runuser -u $BOT -- tmux has-session -t $BOT-discord'
 : >"$CALLS"
 FINISH_SYSTEMD=yes finish >/dev/null
 check "second run does not restart again" '! grep -q "rm -f $BOT-discord" $CALLS'
+printf '#!/bin/bash\necho "check as $(id -un)" >>/tmp/finish-calls\necho "  MISSING  vault: Vaultwarden is not running"\necho "             fix: x"\necho "NOT READY: 1 missing, 9 ok, 0 skipped"\nexit 1\n' >"$H/behalfbot/chassis/scripts/install-check.sh"
+out="$(FINISH_SYSTEMD=yes finish)"; rc=$?
+check "install check runs as the bot and its gaps are shown" '[[ $rc -eq 0 ]] && grep -q "^check as $BOT" $CALLS && grep -q "install is NOT finished" <<<"$out" && grep -q "  - vault: Vaultwarden is not running" <<<"$out"'
+printf '#!/bin/bash\necho "READY: 10 ok, 0 skipped"\n' >"$H/behalfbot/chassis/scripts/install-check.sh"
+out="$(FINISH_SYSTEMD=yes finish)"
+check "a complete install says so" 'grep -q "everything is in place" <<<"$out"'
 
 echo "5. bootstrap fails, then a re-run continues"
 reset_box
@@ -224,11 +230,11 @@ runuser -u "$BOT" -- bash -c 'echo "{}" > ~/.claude/.credentials.json'
 touch /tmp/finish-blocked
 out="$(FINISH_SYSTEMD=no finish)"; rc=$?; [[ -n "${DEBUG:-}" ]] && printf "%s\n" "$out"
 check "exits 1 and names the fix" '[[ $rc -eq 1 ]] && grep -q "does not allow Discord yet" <<<"$out" && grep -q "Channels" <<<"$out"'
-check "does not say all done" '! grep -q "All done" <<<"$out"'
+check "does not say it is running" '! grep -q "Claude is logged in and" <<<"$out"'
 rm -f /tmp/finish-blocked
 : >"$CALLS"
 out="$(FINISH_SYSTEMD=no finish)"; rc=$?
-check "re-run after the Owner fixes it: restarts and finishes" '[[ $rc -eq 0 ]] && grep -q "All done" <<<"$out" && grep -q "rm -f $BOT-discord" $CALLS'
+check "re-run after the Owner fixes it: restarts and finishes" '[[ $rc -eq 0 ]] && grep -q "Claude is logged in and" <<<"$out" && grep -q "rm -f $BOT-discord" $CALLS'
 
 echo "11. GitHub PAT present"
 reset_box

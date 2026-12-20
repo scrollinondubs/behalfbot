@@ -175,8 +175,11 @@ class RerunTest(Base):
         self.assertTrue(any("load-second-brain-map.sh" in h["command"]
                             for g in s["hooks"]["SessionStart"] for h in g["hooks"]))
         self.assertIn("registers no guardrails hook", out)
+        self.assertTrue(any("principal-policy-hook.sh" in h["command"]
+                            for g in s["hooks"]["UserPromptSubmit"] for h in g["hooks"]))
         self.run_wirer()
         self.assertEqual(len(self.settings["hooks"]["SessionStart"]), 1)
+        self.assertEqual(len(self.settings["hooks"]["UserPromptSubmit"]), 1)
 
     def test_invalid_settings_left_untouched(self):
         (self.home / ".claude").mkdir()

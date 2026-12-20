@@ -1037,7 +1037,10 @@ main() {
     report_status
 
     log ""
-    log "Bootstrap complete (skeleton; see TODOs above for implementation gaps)."
+    log "Bootstrap finished. The install is NOT complete yet: the TODO lines above were not done."
+    log "On a container install, run as the bot user on the server:"
+    log "  bash ~/behalfbot/chassis/scripts/install-check.sh"
+    log "It is complete when that says READY."
     log "Re-run with --dry-run to preview steps without execution."
 }
 
