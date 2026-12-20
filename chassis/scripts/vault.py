@@ -83,6 +83,8 @@ def decrypt(text: str, keys: Keys) -> bytes:
 def master_keys(email: str, password: str, iterations: int) -> tuple[Keys, str]:
     """(keys that wrap the user key, hash that proves the password)"""
     master = hashlib.pbkdf2_hmac("sha256", password.encode(), email.encode(), iterations)
+    # One round is what the Bitwarden protocol defines here: the input is already
+    # stretched by the line above, and the server hashes the result again.
     proof = hashlib.pbkdf2_hmac("sha256", master, password.encode(), 1)
     enc, mac = (HKDFExpand(hashes.SHA256(), 32, info).derive(master) for info in (b"enc", b"mac"))
     return (enc, mac), b64(proof)
