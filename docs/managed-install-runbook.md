@@ -547,6 +547,11 @@ the owner once with the reset time, checks whether Claude answers again, then
 presses Escape and has the bot catch up. Log:
 `~<bot>/.behalfbot/logs/usage-limit-watch.log`.
 
+The limit can also show without a menu, as a plain "You've hit your monthly
+spend limit" above an empty input box. The script handles that too. **Adding
+credits does not lift that one:** the owner has to raise the monthly spend limit
+at https://claude.ai/settings/usage.
+
 By hand, as the bot user:
 
 ```bash
