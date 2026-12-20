@@ -43,7 +43,18 @@ cat >"$T/screen.py" <<'E'
 import os, sys, termios, tty
 T = os.environ["T"]
 mode = sys.argv[1]
+SPEND = "You've hit your monthly spend limit · your weekly limit resets 11am (UTC)"
 def draw(menu):
+    if mode.startswith("plain"):
+        print("\033[2J\033[H← discord · tamara: Hi\r\n  ⎿  " + SPEND + "\r\n     /usage-credits to adjust your monthly spend limit.\r\n\r")
+        if mode == "plain-quoted":
+            print("● The screen says:\r\n  " + SPEND + "\r")
+        else:
+            print("● Automatic continue stopped after repeated usage limit hits · This task will not resume on its own\r")
+        typed = "half a line" if mode == "plain-typing" else ""
+        busy = " · esc to interrupt" if mode == "plain-busy" else ""
+        print("────────\r\n❯\u00a0" + typed + "\r\n────────\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)" + busy + "\r", flush=True)
+        return
     print("\033[2J\033[H", end="")
     print("← discord · tamara: Would I benefit from adding this?\r\n  ⎿  You've hit your weekly limit · resets Dec 21, 11am (UTC) · out of usage credits\r\n\r\n❯ /rate-limit-options\r\n")
     if mode == "quoted":
@@ -162,6 +173,20 @@ bash "$HOME/bot-discord-up.sh"
 check "checks a running one, and does not start another" 'grep -qx bot-discord "$T/containers" && [[ ! -e "$T/started" ]]'
 rm "$HOME"/bot-discord-up.sh*; bash "$SRC/enable-usage-limit-watch.sh" 2>/dev/null; rc=$?
 check "wrong user: exits 1" '[[ $rc -eq 1 ]]'
+
+echo "10. the limit without a menu (monthly spend limit)"
+screen plain; watch; rc=$?
+check "exits 10, presses nothing" '[[ $rc -eq 10 && -z "$(keys)" ]]'
+check "DM names the spend limit and the reset" 'grep "/channels/777/messages" "$T/posts" | grep -q "resets 11am (UTC)\. Your messages.*raise your monthly spend limit"'
+watch; check "only one notice" '[[ "$(posts)" == 1 ]]'
+touch "$T/limit-over"; watch; rc=$?
+check "limit over: wakes the session, no Escape" '[[ $rc -eq 0 ]] && keys | grep -q "usage limit is over" && ! keys | xxd -p | grep -q 1b && [[ "$(keys | tail -c1 | xxd -p)" == 0d ]]'
+n="$(keys | wc -c)"; watch
+check "still stuck right after: does not wake it again" '[[ "$(keys | wc -c)" -eq "$n" ]]'
+for m in plain-quoted plain-typing plain-busy; do
+    screen $m; touch "$T/limit-over"; watch; rc=$?
+    check "$m: left alone" '[[ $rc -eq 0 && ! -e "$T/probes" && -z "$(keys)" ]]'
+done
 
 echo; echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

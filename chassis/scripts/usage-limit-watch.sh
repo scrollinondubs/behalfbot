@@ -7,25 +7,29 @@
 # after the owner buys credits, the bot stays silent while tmux, claude and the
 # channel plugin all look healthy (behalfbot#379).
 #
+# The limit can also show without a menu: a plain "You've hit your monthly spend
+# limit" under the message, then an empty input box. Messages are not held then,
+# but the ones that hit the limit are never answered and the owner hears nothing.
+#
 # Run every few minutes, on the host, by whatever keeps the session alive:
 #   usage-limit-watch.sh <tmux-session> [--container <name>]
 # --container: claude runs in that container (managed installs). Without it,
 # claude runs on this host.
 #
-# While the menu is showing:
+# While either one is showing:
 #   1. Ask Claude one tiny question in a separate process. The answer says
 #      whether the limit is over. That covers a reset and added credits alike,
 #      without parsing dates. Only a question that gets through costs anything
 #      (about USD 0.02).
 #   2. Still at the limit: tell the owner once why the bot is quiet, from
 #      outside the stuck session.
-#   3. Limit over: press Escape, which closes the menu. If the session then
-#      sits idle, ask it to answer what it missed.
+#   3. Limit over: press Escape if there is a menu, which closes it. If the
+#      session then sits idle, ask it to answer what it missed.
 #
 # It NEVER presses Enter or a number while a menu is open: options 3 and 4 add
 # funds and upgrade the plan.
 #
-# Exit: 0 no menu, or menu closed. 10 still at the limit. 11 the menu would not
+# Exit: 0 not at a limit, or recovered. 10 still at the limit. 11 the menu would not
 # close. 1 bad arguments. Tests: chassis/scripts/test-usage-limit-watch.sh
 
 set -uo pipefail
@@ -49,6 +53,8 @@ CUSTOMER="${CUSTOMER_HOME:-$HOME/.behalfbot}"
 # OPEN: exists while the limit the owner was told about still holds the session.
 TOLD="$CUSTOMER/state/usage-limit-$SESSION.told"
 OPEN="$CUSTOMER/state/usage-limit-$SESSION.open"
+# WOKE: when a session without a menu was last asked to catch up.
+WOKE="$CUSTOMER/state/usage-limit-$SESSION.woke"
 LOG="$CUSTOMER/logs/usage-limit-watch.log"
 SETTLE="${USAGE_LIMIT_SETTLE:-10}"
 NUDGE='[automatic message] The Claude usage limit is over. Please answer any messages above that you have not replied to yet.'
@@ -67,10 +73,29 @@ menu_open() {
     [[ "$(tail -1 <<<"$bottom")" == *"Esc to cancel"* ]] && grep -q 'Stop and wait for limit to reset' <<<"$bottom"
 }
 
+# The last thing that happened is a message that ran into the limit, and the
+# session now sits at an empty input box. Only Claude's own "⎿" line counts, not
+# the same words in a chat message or a reply.
+stopped_at_limit() {
+    local view box
+    view="$(tmux capture-pane -p -t "$SESSION" 2>/dev/null | sed $'s/\302\240/ /g' | grep -v '^[[:space:]]*$')"
+    grep -qiE 'esc to (interrupt|cancel)|enter to (confirm|apply|select)' <<<"$(tail -8 <<<"$view")" && return 1
+    box="$(grep '^❯' <<<"$view" | tail -1)"
+    [[ -n "$box" && -z "$(sed 's/❯//; s/[[:space:]]//g' <<<"$box")" ]] || return 1
+    awk '/^ *⎿ +You.ve hit your .*limit/ { hit = 1; next }
+         /^● Automatic continue stopped/ { next }
+         /^(●|⏺|←|❯ [^ ])/ { hit = 0 }
+         END { exit !hit }' <<<"$view"
+}
+
 # "You've hit your weekly limit · resets Dec 21, 11am (UTC) · ..." -> "Dec 21, 11am (UTC)"
 reset_text() {
     tmux capture-pane -p -t "$SESSION" -S -200 2>/dev/null | grep -E 'hit your .*limit' | tail -1 |
         sed -nE 's/.*resets ([^·]+).*/\1/p' | sed -E 's/[[:space:]]+$//'
+}
+
+spend_limit() {
+    [[ "$(tmux capture-pane -p -t "$SESSION" -S -200 2>/dev/null | grep -E 'hit your .*limit' | tail -1)" == *"monthly spend limit"* ]]
 }
 
 # --safe-mode matters: without it this process would load the channel plugin
@@ -102,7 +127,12 @@ tell_owner() {
 
     text="I've reached my Claude usage limit, so I can't answer right now."
     [[ -n "$when" ]] && text+=" It resets $when."
-    text+=" Your messages are saved, and I'll reply once it's over. If you can't wait, add usage credits in Claude under Settings > Usage and I'll pick up within a few minutes."
+    text+=" Your messages are saved, and I'll reply once it's over."
+    if spend_limit; then
+        text+=" If you can't wait, raise your monthly spend limit in Claude under Settings > Usage and I'll pick up within a few minutes. Adding credits alone won't help, because that limit caps how much of them can be used."
+    else
+        text+=" If you can't wait, add usage credits in Claude under Settings > Usage and I'll pick up within a few minutes."
+    fi
     if run_claude_side bash -s -- "$text" <"$DIR/owner-notice.sh" >>"$LOG" 2>&1; then
         printf '%s\n%s\n' "$now" "$when" >"$TOLD"
         : >"$OPEN"
@@ -113,7 +143,10 @@ tell_owner() {
 }
 
 tmux has-session -t "$SESSION" 2>/dev/null || exit 0
-if ! menu_open; then
+menu=""
+if menu_open; then
+    menu=1
+elif ! stopped_at_limit; then
     rm -f "$OPEN"
     exit 0
 fi
@@ -125,12 +158,21 @@ if ! limit_over; then
 fi
 
 # The question took a moment, so look again: never send keys on a stale view.
-menu_open || exit 0
-tmux send-keys -t "$SESSION" Escape
-sleep "$SETTLE"
-if menu_open; then
-    log "limit is over but the menu did not close"
-    exit 11
+if [[ -n "$menu" ]]; then
+    menu_open || exit 0
+    tmux send-keys -t "$SESSION" Escape
+    sleep "$SETTLE"
+    if menu_open; then
+        log "limit is over but the menu did not close"
+        exit 11
+    fi
+else
+    stopped_at_limit || exit 0
+    # Nearly empty credits can pass the question and then fail the real turn.
+    # Trying that every 5 minutes would spend the rest for nothing.
+    woke_at="$(cat "$WOKE" 2>/dev/null)"
+    [[ "$woke_at" =~ ^[0-9]+$ ]] && (( $(date +%s) - woke_at < 3600 )) && exit 0
+    date +%s >"$WOKE"
 fi
 rm -f "$OPEN"
 
@@ -147,4 +189,4 @@ if menu_open; then
     exit 11
 fi
 tmux send-keys -t "$SESSION" Enter
-log "limit over, menu closed, asked the idle session to catch up"
+log "limit over, asked the idle session to catch up"
