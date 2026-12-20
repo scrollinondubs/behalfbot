@@ -311,10 +311,13 @@ as_bot bash -c 'umask 022; cat > "$1.tmp" && chmod 755 "$1.tmp" && mv "$1.tmp" "
 #!/usr/bin/env bash
 # Written by behalfbot-finish. Starts $NAME's Claude session in tmux if it is
 # not running; the $SESSION timer runs this every 5 minutes. While it is
-# running, this only checks whether Claude's usage-limit menu is holding it.
+# running, this only checks whether Claude's usage-limit menu is holding it,
+# and keeps the conversation small (conversation-tidy.sh).
 if tmux has-session -t $SESSION 2>/dev/null; then
     watch="$CH/chassis/scripts/usage-limit-watch.sh"
     [[ -f "\$watch" ]] && bash "\$watch" $SESSION --container $SESSION
+    tidy="$CH/chassis/scripts/conversation-tidy.sh"
+    [[ -f "\$tidy" ]] && bash "\$tidy" $SESSION --container $SESSION
     exit 0
 fi
 docker rm -f $SESSION >/dev/null 2>&1 || true
