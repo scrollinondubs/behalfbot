@@ -209,7 +209,16 @@ The Five Failure Modes (from `docs/five-failure-modes.md` in the V1 reference in
 4. Context loss — re-asking established questions, contradicting earlier decisions
 5. Tool misuse — wrong tool, wrong parameters, ignoring tool output
 
-Validator runs async + fails open on its own errors so the main pipeline isn't blocked. Cost-tracked separately in telemetry.
+The checker sees only the text: no tools, no MCP servers, no permission bypass, and none of the install's `CLAUDE.md`, hooks or plugins (`--safe-mode`). It reads the first 4,000 bytes, and when the artifact is longer the prompt says the cut is the dispatcher's own.
+
+| Checker's answer | What happens |
+|---|---|
+| `{"pass": true}` | Artifact ships, log says `PASS` |
+| `{"pass": false}` | Artifact renamed `.quarantined`, ops alert, no notification, `last_result: validator_blocked` |
+| `pass` missing, `null` or not a boolean, or no readable JSON | Artifact ships, log says `no usable verdict (<why>), fail-open` |
+| The call errors or runs past 2 minutes | Artifact ships, log says `haiku call failed or timed out (exit N), fail-open` |
+
+A code fence or a sentence around the JSON is fine. To release a wrongly blocked artifact, rename the file back; to stop checking a heartbeat, remove its `output_validator: true`. Cost and tokens go to telemetry as `<heartbeat>-validator`.
 
 ---
 
@@ -225,6 +234,12 @@ Useful for:
 - Daily cost rollups (a separate heartbeat reads this file)
 - Per-heartbeat cost regression detection
 - Model performance comparison (haiku vs sonnet vs opus latency + accuracy)
+
+---
+
+## Failed and timed-out fires
+
+A failing `claude -p` gets three attempts (20s, then 60s apart) and then `last_result: claude_failed_after_3_attempts`. An attempt that hits the 20-minute limit ends the fire at once with `last_result: claude_timed_out`, because a rerun would most likely use its 20 minutes too. Both count the same toward the heartbeat's circuit breaker and the "claude is failing for every heartbeat" alarm.
 
 ---
 

@@ -693,18 +693,52 @@ list_heartbeats() {
 
 # --- Claude Invocation ---
 
+# One usage row per `claude -p` call, for the main fire and the output
+# validator alike. A call that left no JSON (killed, crashed) gets a zero row
+# so the gap is visible.
+append_telemetry() {
+    local row_name="$1" model="$2" exit_code="$3" wall_secs="$4" json_file="$5"
+    local telemetry_dir="$CUSTOMER_HOME/logs/telemetry"
+    local telemetry_file="$telemetry_dir/$DATE-usage.jsonl"
+    local ts_iso
+    ts_iso=$(date +%Y-%m-%dT%H:%M:%S)
+    mkdir -p "$telemetry_dir"
+
+    if [[ -s "$json_file" ]]; then
+        jq -c \
+            --arg name "$row_name" \
+            --arg model "$model" \
+            --arg ts "$ts_iso" \
+            --argjson wall "$wall_secs" \
+            --argjson exit_code "$exit_code" \
+            '{
+                ts: $ts,
+                heartbeat: $name,
+                model: $model,
+                cost_usd: (.cost_usd // .total_cost_usd // 0),
+                input_tokens: (.usage.input_tokens // 0),
+                output_tokens: (.usage.output_tokens // 0),
+                cache_read_tokens: (.usage.cache_read_input_tokens // 0),
+                cache_create_tokens: (.usage.cache_creation_input_tokens // 0),
+                wall_seconds: $wall,
+                exit_code: $exit_code
+            }' "$json_file" >> "$telemetry_file" 2>> "$LOG_FILE" \
+            && log "TELEMETRY $row_name - cost logged" \
+            || log "WARN: telemetry parse failed for $row_name"
+    else
+        printf '%s\n' "{\"ts\":\"$ts_iso\",\"heartbeat\":\"$row_name\",\"model\":\"$model\",\"cost_usd\":0,\"input_tokens\":0,\"output_tokens\":0,\"cache_read_tokens\":0,\"cache_create_tokens\":0,\"wall_seconds\":$wall_secs,\"exit_code\":$exit_code,\"error\":\"no_json_output\"}" >> "$telemetry_file"
+    fi
+}
+
 invoke_claude() {
     local claude_input="$1" output_file="$2" model="$3" budget="$4" heartbeat_name="${5:-unknown}" cwd="${6:-$CUSTOMER_HOME}"
     # Timeout: 20 minutes per invocation (dating/briefing sessions need time for ADB/Playwright)
     # cwd: optional working directory for claude — heartbeats can scope to a sub-context
     # like dating-context/ which has its own narrow CLAUDE.md. Defaults to $CUSTOMER_HOME
     # (where the per-install CLAUDE.md and .mcp.json live, post issue #6).
-    local telemetry_dir="$CUSTOMER_HOME/logs/telemetry"
-    local telemetry_file="$telemetry_dir/$DATE-usage.jsonl"
     local tmp_json="$LOG_DIR/.claude-out-$$.json"
-    local start_ts exit_code end_ts wall_secs ts_iso
+    local start_ts exit_code end_ts wall_secs
 
-    mkdir -p "$telemetry_dir"
     start_ts=$(date +%s)
 
     # chassis#5 item 6: guard against a missing .mcp.json. If the customer file
@@ -735,7 +769,6 @@ invoke_claude() {
 
     end_ts=$(date +%s)
     wall_secs=$((end_ts - start_ts))
-    ts_iso=$(date +%Y-%m-%dT%H:%M:%S)
 
     if [[ -f "$tmp_json" && -s "$tmp_json" ]]; then
         # Extract result text to the actual output file
@@ -744,35 +777,10 @@ invoke_claude() {
         else
             cp "$tmp_json" "$output_file"
         fi
-
-        # Append telemetry entry
-        jq -c \
-            --arg name "$heartbeat_name" \
-            --arg model "$model" \
-            --arg ts "$ts_iso" \
-            --argjson wall "$wall_secs" \
-            --argjson exit_code "$exit_code" \
-            '{
-                ts: $ts,
-                heartbeat: $name,
-                model: $model,
-                cost_usd: (.cost_usd // .total_cost_usd // 0),
-                input_tokens: (.usage.input_tokens // 0),
-                output_tokens: (.usage.output_tokens // 0),
-                cache_read_tokens: (.usage.cache_read_input_tokens // 0),
-                cache_create_tokens: (.usage.cache_creation_input_tokens // 0),
-                wall_seconds: $wall,
-                exit_code: $exit_code
-            }' "$tmp_json" >> "$telemetry_file" 2>> "$LOG_FILE" \
-            && log "TELEMETRY $heartbeat_name — cost logged" \
-            || log "WARN: telemetry parse failed for $heartbeat_name"
-
-        rm -f "$tmp_json"
-    else
-        # Failed invocation — log zero-cost entry so gaps are visible
-        printf '%s\n' "{\"ts\":\"$ts_iso\",\"heartbeat\":\"$heartbeat_name\",\"model\":\"$model\",\"cost_usd\":0,\"input_tokens\":0,\"output_tokens\":0,\"cache_read_tokens\":0,\"cache_create_tokens\":0,\"wall_seconds\":$wall_secs,\"exit_code\":$exit_code,\"error\":\"no_json_output\"}" >> "$telemetry_file"
-        rm -f "$tmp_json"
     fi
+
+    append_telemetry "$heartbeat_name" "$model" "$exit_code" "$wall_secs" "$tmp_json"
+    rm -f "$tmp_json"
 
     return $exit_code
 }
@@ -850,12 +858,16 @@ Five Failure Modes to check:
 4. Context loss — re-asking established questions, contradicting earlier decisions, forgetting completed steps
 5. Tool misuse — wrong tool, wrong parameters, or ignoring tool output (e.g. truncating a file that already had correct content)
 
-If the artifact is a briefing or summary, also check: does it contain placeholder text, truncation markers ("..."), or summary-of-a-summary patterns that suggest the agent summarised its own prior output rather than producing the original artifact?
+If the artifact is a briefing or summary, also check: does it contain unfilled placeholder text, truncation markers ("...") where content is missing, or summary-of-a-summary patterns that suggest the agent summarised its own prior output rather than producing the original artifact?
 
-Fail on the most severe mode if multiple fire. Pass only if none fire.
+Fail on the most severe mode if multiple fire. Pass if none fire.
 
----
-ARTIFACT:
+A fail withholds the whole artifact from its reader, so fail only for a defect you can point to in the text and that would mislead the reader or leave them without the content. You see only this text and have no tools: "I cannot verify this" is not a defect, and neither is a date, name, number, path or ID you do not recognise. Pass small inconsistencies, awkward wording, example commands, skipped or empty sections, and problems the artifact itself reports openly. If in doubt, pass.
+'
+
+VALIDATOR_MAX_BYTES=4000
+VALIDATOR_CUT_NOTE='
+The artifact below is longer than this check reads, so WE cut it. It ends with a line starting "[CUT BY THE CHECKER". That cut is not a defect: do not fail the artifact for stopping mid-word or mid-sentence, for sections that are announced but not shown, or for the cut line itself. Judge only the text you can see.
 '
 
 # Post an operational alert to the ops webhook. Falls back to the main
@@ -886,83 +898,104 @@ run_output_validator() {
 
     log "VALIDATOR $name — running Five Failure Modes check on output"
 
-    local artifact_content
-    artifact_content=$(cat "$output_file" 2>/dev/null || echo "")
-    if [[ -z "$artifact_content" ]]; then
+    if [[ ! -s "$output_file" ]]; then
         log "VALIDATOR $name — output file empty, skipping"
         return 0
     fi
 
-    # Truncate artifact to 4000 chars to keep haiku cost bounded
-    local truncated_content
-    truncated_content=$(echo "$artifact_content" | head -c 4000)
-    local validator_input="${VALIDATOR_PROMPT}${truncated_content}"
+    # Cap the artifact to keep haiku cost bounded. The prompt fails artifacts
+    # that look truncated, so a cut we made ourselves has to be declared.
+    local artifact_content artifact_bytes cut_note="" cut_marker=""
+    artifact_content=$(head -c "$VALIDATOR_MAX_BYTES" "$output_file")
+    artifact_bytes=$(( $(wc -c < "$output_file") ))
+    if (( artifact_bytes > VALIDATOR_MAX_BYTES )); then
+        cut_note="$VALIDATOR_CUT_NOTE"
+        cut_marker=$'\n'"[CUT BY THE CHECKER: first ${VALIDATOR_MAX_BYTES} of ${artifact_bytes} bytes shown]"
+        log "VALIDATOR $name - artifact is $artifact_bytes bytes, checking the first $VALIDATOR_MAX_BYTES"
+    fi
+    local validator_input="${VALIDATOR_PROMPT}${cut_note}
+---
+ARTIFACT:
+${artifact_content}${cut_marker}"
 
     local validator_out="$LOG_DIR/.validator-out-$$.json"
-    local validator_result
+    local validator_result="" validator_rc=0 start_ts
+    start_ts=$(date +%s)
 
-    # Mirror chassis#5 item 6 mcp-config absence guard from invoke_claude. If
-    # the customer .mcp.json is missing, drop the flag rather than crashing the
-    # validator subprocess.
-    local mcp_config_path="$CUSTOMER_HOME/.mcp.json"
-    local mcp_flag=""
-    if [[ -f "$mcp_config_path" ]]; then
-        mcp_flag="--mcp-config $mcp_config_path"
-    fi
-
-    # Run haiku validator; fail-open if it errors
+    # The checker only reads text, and that text can quote untrusted mail or web
+    # pages: no built-in tools, no MCP servers (--strict-mcp-config with no
+    # --mcp-config loads none), no permission bypass. --safe-mode keeps the
+    # install's CLAUDE.md, hooks and plugins from colouring the verdict.
     $TIMEOUT_CMD 120 /bin/zsh -c '
-        echo "$1" | claude -p \
-            --dangerously-skip-permissions \
+        print -r -- "$1" | claude -p \
             --model haiku \
-            ${=2} \
+            --tools "" \
+            --strict-mcp-config \
+            --safe-mode \
             --max-budget-usd 0.05 \
             --output-format json \
-            > "$3" 2>> "$4"
-    ' -- "$validator_input" "$mcp_flag" "$validator_out" "$LOG_FILE" || {
-        log "VALIDATOR $name — haiku call failed or timed out, fail-open"
+            > "$2" 2>> "$3"
+    ' -- "$validator_input" "$validator_out" "$LOG_FILE" || validator_rc=$?
+
+    append_telemetry "${name}-validator" "haiku" "$validator_rc" "$(( $(date +%s) - start_ts ))" "$validator_out"
+
+    if [[ $validator_rc -ne 0 ]]; then
+        log "VALIDATOR $name - haiku call failed or timed out (exit $validator_rc), fail-open"
         rm -f "$validator_out"
         return 0
-    }
-
-    # Log validator cost to telemetry as a separate entry
-    if [[ -f "$validator_out" && -s "$validator_out" ]]; then
-        local ts_iso cost_usd
-        ts_iso=$(date +%Y-%m-%dT%H:%M:%S)
-        cost_usd=$(jq -r '.cost_usd // .total_cost_usd // 0' "$validator_out" 2>/dev/null || echo 0)
-        printf '%s\n' "{\"ts\":\"$ts_iso\",\"heartbeat\":\"${name}-validator\",\"model\":\"haiku\",\"cost_usd\":$cost_usd,\"input_tokens\":0,\"output_tokens\":0,\"cache_read_tokens\":0,\"cache_create_tokens\":0,\"wall_seconds\":0,\"exit_code\":0}" \
-            >> "$CUSTOMER_HOME/logs/telemetry/$DATE-usage.jsonl" 2>> "$LOG_FILE" || true
-
-        validator_result=$(jq -r '.result // ""' "$validator_out" 2>/dev/null || echo "")
     fi
+
+    validator_result=$(jq -r '.result // ""' "$validator_out" 2>/dev/null || echo "")
     rm -f "$validator_out"
 
-    if [[ -z "$validator_result" ]]; then
-        log "VALIDATOR $name — could not parse result, fail-open"
+    # haiku often wraps the object in a code fence or a sentence, so take the
+    # outermost braces. printf, not echo: zsh's echo expands the \n inside a
+    # JSON string and makes a valid verdict unparseable.
+    local verdict="" pass_val="" mode_val reason_val
+    if [[ "$validator_result" == *"{"*"}"* ]]; then
+        verdict="{${${validator_result#*\{}%\}*}}"
+    fi
+    # Not `.pass // true`: jq's // treats false like null, so that expression
+    # can never yield false.
+    pass_val=$(printf '%s' "$verdict" | jq -rs '
+        if length != 1 then "unparseable"
+        elif (.[0] | has("pass") | not) then "missing"
+        else .[0].pass | if type == "boolean" then tostring
+                         elif type == "null" then "null"
+                         else "non-boolean" end
+        end' 2>/dev/null) || pass_val="unparseable"
+
+    # Only an explicit false blocks. A checker that answered badly says nothing
+    # about the artifact.
+    if [[ "$pass_val" != "true" && "$pass_val" != "false" ]]; then
+        log "WARN: VALIDATOR $name - no usable verdict ($pass_val), fail-open. Raw: ${${validator_result//$'\n'/ }[1,300]}"
         return 0
     fi
-
-    # Extract pass/mode/reason from the JSON the validator emitted
-    local pass_val mode_val reason_val
-    pass_val=$(echo "$validator_result" | jq -r '.pass // true' 2>/dev/null || echo "true")
-    mode_val=$(echo "$validator_result" | jq -r '.mode // "unknown"' 2>/dev/null || echo "unknown")
-    reason_val=$(echo "$validator_result" | jq -r '.reason // ""' 2>/dev/null || echo "")
 
     if [[ "$pass_val" == "true" ]]; then
         log "VALIDATOR $name — PASS"
         return 0
     fi
 
-    # FAIL: quarantine the artifact, alert the ops webhook
+    # FAIL: quarantine the artifact, alert the ops webhook. Discord rejects
+    # content over 2000 characters, hence the cap on the reason.
+    mode_val=$(printf '%s' "$verdict" | jq -r '.mode // "unknown"' 2>/dev/null || echo "unknown")
+    reason_val=$(printf '%s' "$verdict" | jq -r '.reason // ""' 2>/dev/null || echo "")
+    reason_val="${reason_val[1,1000]}"
     local quarantine_file="${output_file}.quarantined"
     mv "$output_file" "$quarantine_file" 2>> "$LOG_FILE" || {
         log "VALIDATOR $name — FAIL but could not quarantine artifact (mv failed)"
+        alert_ops "**Five Failure Modes validator blocked ${name}** - mode: \`${mode_val}\`
+${reason_val}
+The artifact could not be moved aside and is still at: \`${output_file}\`"
         return 1
     }
 
     log "VALIDATOR $name — FAIL mode=$mode_val reason=$reason_val — artifact quarantined at $quarantine_file"
 
-    alert_ops "**Five Failure Modes validator blocked ${name}** — mode: \`${mode_val}\`\n${reason_val}\nArtifact at: \`${quarantine_file}\`"
+    alert_ops "**Five Failure Modes validator blocked ${name}** - mode: \`${mode_val}\`
+${reason_val}
+Artifact at: \`${quarantine_file}\`"
 
     return 1
 }
@@ -1672,13 +1705,20 @@ ${gathered_data}
         # zero tokens consumed — a transient early-init failure
         # (likely OAuth/MCP load hiccup) that the 1-retry policy didn't
         # ride through. Same retry succeeded cleanly on the next tick.
+        #
+        # A timeout (exit 124) is not that kind of failure: the attempt already
+        # used its full 20 minutes and a rerun would most likely use them again,
+        # with every other heartbeat waiting behind it. It ends the fire.
         local invoke_success=false
-        local attempt
+        local attempt invoke_rc=0
         for attempt in 1 2 3; do
-            if invoke_claude "$claude_input" "$output_file" "$model" "$budget" "$name" "$cwd"; then
+            invoke_rc=0
+            invoke_claude "$claude_input" "$output_file" "$model" "$budget" "$name" "$cwd" || invoke_rc=$?
+            if [[ $invoke_rc -eq 0 ]]; then
                 invoke_success=true
                 break
             fi
+            [[ $invoke_rc -eq 124 ]] && break
             if [[ $attempt -lt 3 ]]; then
                 # 20s after attempt 1, 60s after attempt 2 → total ~80s before final failure
                 local wait_s=$(( 20 * (3 ** (attempt - 1)) ))
@@ -1688,8 +1728,15 @@ ${gathered_data}
         done
 
         if [[ "$invoke_success" != "true" ]]; then
-            log "FAILED $name — claude failed after 3 attempts"
-            set_state "$name" "last_result" "claude_failed_after_3_attempts"
+            local failure_note=""
+            if [[ $invoke_rc -eq 124 ]]; then
+                failure_note="That run was stopped by the 20-minute limit on attempt ${attempt}, so there may be no error line for it below."
+                log "FAILED $name - claude timed out on attempt $attempt/3, not retrying"
+                set_state "$name" "last_result" "claude_timed_out"
+            else
+                log "FAILED $name - claude failed after 3 attempts"
+                set_state "$name" "last_result" "claude_failed_after_3_attempts"
+            fi
 
             # Circuit-breaker bookkeeping. Increment the per-heartbeat
             # claude_fail_streak. If it crosses the threshold, open the
@@ -1788,10 +1835,14 @@ ${gathered_data}
                     # down. Match the openers claude actually uses, and take
                     # the last two lines because the useful detail is often on
                     # the continuation line.
+                    #
+                    # `|| true` because no match is normal (a timeout prints
+                    # nothing) and under errexit + pipefail it would end the
+                    # dispatcher here, before the alert goes out.
                     local err_line
-                    err_line=$(grep -aE '^(Error|error|Failed|Invalid|MCP config)' "$LOG_FILE" 2>/dev/null | tail -2)
+                    err_line=$(grep -aE '^(Error|error|Failed|Invalid|MCP config)' "$LOG_FILE" 2>/dev/null | tail -2) || true
                     [[ -z "$err_line" ]] && err_line="(no recognisable error line in $(basename "$LOG_FILE") - read the log directly, the stderr of every attempt is appended there)"
-                    alert_ops "🚨 **claude -p is failing for every heartbeat.** ${global_streak} consecutive FIRE attempts have failed across different heartbeats, most recently \`${name}\`.
+                    alert_ops "🚨 **claude -p is failing for every heartbeat.** ${global_streak} consecutive FIRE attempts have failed across different heartbeats, most recently \`${name}\`.${failure_note:+ $failure_note}
 
 Each one is now opening its own circuit breaker, which means this is the only notice you get - the install will look quiet rather than broken.
 

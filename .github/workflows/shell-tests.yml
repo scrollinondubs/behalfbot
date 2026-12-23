@@ -78,6 +78,7 @@ on:
       - 'chassis/scheduled-tasks/heartbeat-dispatcher.sh'
       - 'chassis/scheduled-tasks/tests/test_fire_caps.sh'
       - 'chassis/scheduled-tasks/tests/test_fire_caps_e2e.sh'
+      - 'chassis/scheduled-tasks/tests/test_output_validator_e2e.sh'
       - 'chassis/scheduled-tasks/tests/test_state_write_race.sh'
       - 'chassis/scheduled-tasks/tests/test_state_lock_recovery.sh'
       - 'chassis/scripts/gather-heartbeat-suppressions.sh'
@@ -187,6 +188,7 @@ on:
       - 'chassis/scheduled-tasks/heartbeat-dispatcher.sh'
       - 'chassis/scheduled-tasks/tests/test_fire_caps.sh'
       - 'chassis/scheduled-tasks/tests/test_fire_caps_e2e.sh'
+      - 'chassis/scheduled-tasks/tests/test_output_validator_e2e.sh'
       - 'chassis/scheduled-tasks/tests/test_state_write_race.sh'
       - 'chassis/scheduled-tasks/tests/test_state_lock_recovery.sh'
       - 'chassis/scripts/gather-heartbeat-suppressions.sh'
@@ -516,6 +518,10 @@ jobs:
       - run: zsh chassis/scheduled-tasks/tests/test_state_lock_recovery.sh
       - run: zsh chassis/scheduled-tasks/tests/test_fire_caps.sh
       - run: zsh chassis/scheduled-tasks/tests/test_fire_caps_e2e.sh
+      # behalfbot#386: a pass:false verdict never quarantined anything, and a
+      # fire that hit the 20-minute limit was run three times. Stubs claude,
+      # curl and the time limit, and drives real dispatcher ticks.
+      - run: zsh chassis/scheduled-tasks/tests/test_output_validator_e2e.sh
   colima-ensure:
     runs-on: ubuntu-latest
     steps:
@@ -746,6 +752,7 @@ jobs:
           zsh:chassis/scheduled-tasks/tests/test_state_write_race.sh
           zsh:chassis/scheduled-tasks/tests/test_state_lock_recovery.sh
           zsh:chassis/scheduled-tasks/tests/test_fire_caps.sh
+          zsh:chassis/scheduled-tasks/tests/test_output_validator_e2e.sh
           "
           # test_fire_caps_e2e.sh is the one suite the ubuntu lane runs and
           # this one does not, and it is excluded because it FOUND something
