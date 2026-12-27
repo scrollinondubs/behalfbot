@@ -518,6 +518,30 @@ if [[ $USE_COMPOSE_SH -eq 0 && -f "${COMPOSE_DIR}/docker-compose.yml" ]] && comm
     fi
 fi
 
+# --- Step 1.6: pre-flight - a pinned chassis image cannot be updated ---
+#
+# If CHASSIS_IMAGE (in .env or the override) pins the chassis service to an
+# immutable tag (`:sha-...`) or digest (`@sha256:...`), `compose pull` + `up -d`
+# re-resolves that same pin. The tree moves, the container does not, and the
+# step-7 healthcheck fails and rolls back after a full timeout. Seen on a real
+# install on two updates in a row. This script does not rewrite the pin (it is
+# the operator's deliberate choice), so refuse before touching anything and
+# say how to fix it.
+if [[ -f "${COMPOSE_DIR}/docker-compose.yml" ]] && command -v docker >/dev/null 2>&1 \
+        && command -v jq >/dev/null 2>&1; then
+    pinned_chassis_image=$(eval "$(compose_invoke "config --format json")" 2>/dev/null \
+        | jq -r '.services.chassis.image // empty' 2>/dev/null || true)
+    if [[ "$pinned_chassis_image" == *:sha-* || "$pinned_chassis_image" == *@sha256:* ]]; then
+        log "FATAL: the chassis service is pinned to an immutable image:"
+        log "FATAL:   $pinned_chassis_image"
+        log "FATAL: An update would pull the new tree but leave the container on this"
+        log "FATAL: image, so the healthcheck would fail and roll back. Unpin it first:"
+        log "FATAL: remove CHASSIS_IMAGE from .env (or the override) to track :latest,"
+        log "FATAL: or set it to the new release's tag, then run this script again."
+        die "refusing to update: chassis image is pinned to $pinned_chassis_image"
+    fi
+fi
+
 # --- Step 2: BREAKING CHANGES gate ---
 #
 # Window matches gather-chassis-update-check.sh exactly: `## Unreleased` down to

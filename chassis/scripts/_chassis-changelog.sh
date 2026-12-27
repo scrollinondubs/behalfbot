@@ -56,9 +56,17 @@
 # answer the question").
 chassis_changelog_unreleased() {
     local file="${1:--}"
+    # awk reads to the end of its input instead of exiting at the next heading.
+    # An early `exit` closes the pipe while the writer is still writing, so on a
+    # changelog with more than a pipe buffer (~64 KB) left after the section the
+    # writer dies of SIGPIPE. Under `set -o pipefail` the pipeline then returns
+    # 141 with a correct digest, and chassis-update.sh's `|| RUNNING_DIGEST=""`
+    # threw that digest away and rolled back a good drift update. `done` keeps a
+    # later "## Unreleased" line (an old release note quoting it) from
+    # re-opening capture.
     local prog='
-        /^## Unreleased/ { capture = 1; next }
-        /^## / && capture { exit }
+        !done && /^## Unreleased/ { capture = 1; next }
+        /^## / && capture { capture = 0; done = 1 }
         capture { print }
     '
     if [[ "$file" == "-" ]]; then
