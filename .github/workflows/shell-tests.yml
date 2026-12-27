@@ -67,6 +67,7 @@ on:
       - 'chassis/scripts/gather-chassis-update-check.sh'
       - 'chassis/scripts/test-chassis-update-check.sh'
       - 'chassis/scripts/_chassis-changelog.sh'
+      - 'chassis/scripts/test-chassis-changelog.sh'
       - 'chassis/scripts/test-chassis-update-mode.sh'
       - 'chassis/.claude/hooks/discord-reply-param-fix.sh'
       - 'chassis/.claude/hooks/principal-policy-hook.sh'
@@ -177,6 +178,7 @@ on:
       - 'chassis/scripts/gather-chassis-update-check.sh'
       - 'chassis/scripts/test-chassis-update-check.sh'
       - 'chassis/scripts/_chassis-changelog.sh'
+      - 'chassis/scripts/test-chassis-changelog.sh'
       - 'chassis/scripts/test-chassis-update-mode.sh'
       - 'chassis/.claude/hooks/discord-reply-param-fix.sh'
       - 'chassis/.claude/hooks/principal-policy-hook.sh'
@@ -402,6 +404,9 @@ jobs:
       # than muting the whole version, and a pre-#147 dismissed.json entry
       # still means what it always meant.
       - run: bash chassis/scripts/test-chassis-update-check.sh
+      # Piped digest of a >64 KB changelog must not die of SIGPIPE under
+      # pipefail (it rolled back good drift updates).
+      - run: bash chassis/scripts/test-chassis-changelog.sh
 
   dating-emulator-state:
     runs-on: ubuntu-latest
@@ -736,6 +741,7 @@ jobs:
           bash:chassis/scripts/test-memory-canary.sh
           bash:chassis/scripts/test-dream-gather.sh
           bash:chassis/scripts/test-chassis-update-check.sh
+          bash:chassis/scripts/test-chassis-changelog.sh
           bash:chassis/scripts/test-chassis-update-mode.sh
           bash:chassis/scripts/test-discord-reply-param-fix.sh
           bash:chassis/scripts/test-patch-discord-plugin.sh
